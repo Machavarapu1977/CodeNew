@@ -18,7 +18,7 @@ from schemas import (
 from models import Question, TestCase, Role, User, QuestionTemplate, Test, Violation, OtpVerification
 from services.evaluator import evaluate_output
 from services.pinecone_service import upsert_question_to_pinecone, search_questions_in_pinecone, sync_all_questions_to_pinecone
-from auth import create_access_token, get_current_user, require_role, get_db
+from auth import create_access_token, get_current_user, get_optional_current_user, require_role, get_db
 from dotenv import load_dotenv
 import os
 
@@ -144,6 +144,8 @@ try:
             conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS google_id VARCHAR(255);"))
             conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url VARCHAR(500);"))
             conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT TRUE;"))
+            conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS reference_face_image TEXT;"))
+            conn.execute(text("ALTER TABLE tests ADD COLUMN IF NOT EXISTS created_by_user_id INTEGER;"))
             conn.commit()
         else:
             # SQLite safe column migration
@@ -163,12 +165,18 @@ try:
                 ("google_id", "VARCHAR(255)"),
                 ("avatar_url", "VARCHAR(500)"),
                 ("email_verified", "INTEGER NOT NULL DEFAULT 0"),
+                ("reference_face_image", "TEXT"),
             ]:
                 try:
                     conn.execute(text(f"ALTER TABLE users ADD COLUMN {col} {col_type};"))
                     conn.commit()
                 except Exception:
                     pass
+            try:
+                conn.execute(text("ALTER TABLE tests ADD COLUMN created_by_user_id INTEGER;"))
+                conn.commit()
+            except Exception:
+                pass
 
 
 
@@ -438,6 +446,16 @@ def otp_verify_signup(req: OtpVerifyRequest, db: Session = Depends(get_db)):
         remaining = MAX_ATTEMPTS - record.attempts
         raise HTTPException(status_code=400, detail=f"Incorrect code. {remaining} attempt(s) remaining.")
 
+    # Verify reference face image if provided (required during UI signup)
+    if req.face_image:
+        from services.proctoring_service import analyze_camera_frame
+        face_res = analyze_camera_frame(req.face_image)
+        if face_res.get("is_violation") or face_res.get("face_count", 0) != 1:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Face verification failed: {face_res.get('message', 'Ensure exactly one face is clearly visible.')}"
+            )
+
     # OTP is valid — create user
     pending = _json.loads(record.pending_data)
 
@@ -446,8 +464,10 @@ def otp_verify_signup(req: OtpVerifyRequest, db: Session = Depends(get_db)):
     if existing:
         if not existing.email_verified:
             existing.email_verified = True
-            db.commit()
-            db.refresh(existing)
+        if req.face_image:
+            existing.reference_face_image = req.face_image
+        db.commit()
+        db.refresh(existing)
         record.is_used = True
         db.commit()
         new_user = existing
@@ -458,6 +478,7 @@ def otp_verify_signup(req: OtpVerifyRequest, db: Session = Depends(get_db)):
             hashed_password=pending["hashed_password"],
             role_id=pending["role_id"],
             email_verified=True,
+            reference_face_image=req.face_image,
         )
         db.add(new_user)
         record.is_used = True
@@ -976,13 +997,18 @@ def sync_pinecone(db: Session = Depends(get_db)):
 # ── TESTS (Mock Assessments) ENDPOINTS ──────────────────────────────────────
 
 @app.post("/tests", response_model=TestResponse)
-def create_test(req: TestCreateRequest, db: Session = Depends(get_db)):
+def create_test(
+    req: TestCreateRequest,
+    db: Session = Depends(get_db),
+    current_user: User | None = Depends(get_optional_current_user),
+):
     """Create a new mock test and link selected questions in PostgreSQL."""
     new_test = Test(
         title=req.title,
         description=req.description,
         duration_minutes=req.duration_minutes,
         total_marks=req.total_marks,
+        created_by_user_id=current_user.id if current_user else None,
     )
     # Attach questions
     if req.question_ids:
@@ -995,9 +1021,12 @@ def create_test(req: TestCreateRequest, db: Session = Depends(get_db)):
 
 
 @app.get("/tests", response_model=list[TestResponse])
-def get_all_tests(db: Session = Depends(get_db)):
-    """Fetch all mock tests from PostgreSQL, ordered by newest first."""
-    tests = db.query(Test).order_by(Test.created_at.desc()).all()
+def get_all_tests(created_by_user_id: int | None = None, db: Session = Depends(get_db)):
+    """Fetch mock tests from PostgreSQL, optionally filtered by creator user ID."""
+    query = db.query(Test)
+    if created_by_user_id is not None:
+        query = query.filter(Test.created_by_user_id == created_by_user_id)
+    tests = query.order_by(Test.created_at.desc()).all()
     return [_test_to_response(t) for t in tests]
 
 
@@ -1022,7 +1051,11 @@ def delete_test(test_id: int, db: Session = Depends(get_db)):
 
 
 @app.post("/tests/auto-generate", response_model=TestResponse)
-def auto_generate_test(req: AutoGenerateTestRequest, db: Session = Depends(get_db)):
+def auto_generate_test(
+    req: AutoGenerateTestRequest,
+    db: Session = Depends(get_db),
+    current_user: User | None = Depends(get_optional_current_user),
+):
     """
     Auto-generate a balanced mock test from the question bank.
 
@@ -1103,6 +1136,7 @@ def auto_generate_test(req: AutoGenerateTestRequest, db: Session = Depends(get_d
         description=description,
         duration_minutes=req.duration_minutes,
         total_marks=req.total_marks,
+        created_by_user_id=current_user.id if current_user else None,
         questions=selected,
     )
     db.add(new_test)
@@ -1119,6 +1153,7 @@ def _test_to_response(test: Test) -> dict:
         "description": test.description or "",
         "duration_minutes": test.duration_minutes,
         "total_marks": test.total_marks,
+        "created_by_user_id": test.created_by_user_id,
         "created_at": test.created_at.isoformat() if test.created_at else None,
         "questions": [
             {

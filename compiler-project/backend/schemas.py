@@ -40,6 +40,7 @@ class OtpVerifyRequest(BaseModel):
     email: str
     otp: str
     role: str
+    face_image: str | None = None
 
 class OtpResendRequest(BaseModel):
     email: str
@@ -148,6 +149,7 @@ class TestResponse(BaseModel):
     description: str | None = None
     duration_minutes: int
     total_marks: int
+    created_by_user_id: int | None = None
     created_at: str | None = None
     questions: list[QuestionSummary] = []
 

@@ -20,6 +20,7 @@ class User(Base):
     avatar_url = Column(String(500), nullable=True)
     role_id = Column(Integer, ForeignKey("roles.id", ondelete="RESTRICT"), nullable=False)
     email_verified = Column(Boolean, default=False, nullable=False)
+    reference_face_image = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     role = relationship("Role", back_populates="users")
@@ -97,6 +98,7 @@ class Test(Base):
     description = Column(Text, nullable=True)
     duration_minutes = Column(Integer, default=60)
     total_marks = Column(Integer, default=100)
+    created_by_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     # Many-to-many relationship with Question

@@ -57,7 +57,8 @@ function App() {
       } catch {
         setAttemptedTests([]);
       }
-      setPreExamStep('ready');
+      setPreExamStep('hub');
+      fetchAllData(simplifiedUser);
     }
   };
 
@@ -183,7 +184,7 @@ function App() {
       const savedUser = localStorage.getItem('user');
       const parsed = savedUser ? JSON.parse(savedUser) : null;
       if (parsed && parsed.role === 'Student') {
-        return 'ready';
+        return localStorage.getItem('activeTestId') ? 'ready' : 'hub';
       }
     } catch {}
     return 'idle';
@@ -530,20 +531,23 @@ function App() {
   };
 
   // Fetch tests and question bank from backend
-  const fetchAllData = () => {
+  const fetchAllData = (targetUser = user) => {
     const API_BASE = 'http://127.0.0.1:8000';
+    const testsUrl =
+      targetUser?.role === 'Student' && targetUser?.id
+        ? `${API_BASE}/tests?created_by_user_id=${targetUser.id}`
+        : `${API_BASE}/tests`;
 
     // Fetch tests
-    fetch(`${API_BASE}/tests`)
+    fetch(testsUrl)
       .then((res) => res.ok ? res.json() : [])
       .then((data) => {
-        if (Array.isArray(data) && data.length > 0) {
-          setTestsList(data);
-          const savedActiveId = localStorage.getItem('activeTestId');
-          const targetTest = savedActiveId
-            ? data.find(t => t.id === parseInt(savedActiveId, 10)) || data[0]
-            : data[0];
-          handleTestSelect(targetTest);
+        const list = Array.isArray(data) ? data : [];
+        setTestsList(list);
+        const savedActiveId = localStorage.getItem('activeTestId');
+        if (savedActiveId && list.length > 0) {
+          const targetTest = list.find(t => t.id === parseInt(savedActiveId, 10));
+          if (targetTest) handleTestSelect(targetTest);
         }
       })
       .catch((err) => console.error('Failed to load tests:', err));
@@ -650,9 +654,13 @@ function App() {
         topic: autoGenTopic !== 'All' ? autoGenTopic : null,
         difficulty: autoGenDifficulty !== 'All' ? autoGenDifficulty : null,
       };
+      const authToken = token || localStorage.getItem('token');
       const res = await fetch(`${API_BASE}/tests/auto-generate`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
         body: JSON.stringify(payload)
       });
       if (!res.ok) {

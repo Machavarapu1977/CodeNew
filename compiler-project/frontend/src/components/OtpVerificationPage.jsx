@@ -15,6 +15,103 @@ export default function OtpVerificationPage({ email, name, role, purpose = 'sign
   const [resendCooldown, setResendCooldown] = useState(RESEND_COOLDOWN)
   const inputRefs = useRef([])
 
+  // Face verification state (required for signup)
+  const requiresFaceCapture = purpose === 'signup'
+  const [cameraActive, setCameraActive] = useState(false)
+  const [cameraError, setCameraError] = useState(null)
+  const [capturedFace, setCapturedFace] = useState(null)
+  const [faceVerified, setFaceVerified] = useState(false)
+  const [faceChecking, setFaceChecking] = useState(false)
+  const [faceStatusMsg, setFaceStatusMsg] = useState(null)
+  const videoRef = useRef(null)
+  const canvasRef = useRef(null)
+  const streamRef = useRef(null)
+
+  const stopCamera = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(t => t.stop())
+      streamRef.current = null
+    }
+    setCameraActive(false)
+  }
+
+  const startCamera = async () => {
+    setCameraError(null)
+    setFaceStatusMsg(null)
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 480 }, height: { ideal: 360 }, facingMode: 'user' },
+        audio: false
+      })
+      streamRef.current = stream
+      setCameraActive(true)
+      setTimeout(() => {
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream
+          videoRef.current.play().catch(() => {})
+        }
+      }, 50)
+    } catch (err) {
+      setCameraError(
+        err.name === 'NotAllowedError'
+          ? 'Camera permission denied. Please allow camera access in your browser.'
+          : 'Unable to access webcam. Ensure no other app is using it.'
+      )
+    }
+  }
+
+  useEffect(() => {
+    if (requiresFaceCapture) {
+      startCamera()
+    }
+    return () => stopCamera()
+  }, [requiresFaceCapture])
+
+  const handleCaptureFace = async () => {
+    if (!videoRef.current || !canvasRef.current) return
+    const video = videoRef.current
+    const canvas = canvasRef.current
+    canvas.width = video.videoWidth || 480
+    canvas.height = video.videoHeight || 360
+    const ctx = canvas.getContext('2d')
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.85)
+
+    setFaceChecking(true)
+    setCameraError(null)
+    setFaceStatusMsg(null)
+    try {
+      const res = await fetch(`${API_BASE}/proctoring/check-face`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image: dataUrl })
+      })
+      const data = await res.json()
+      if (!res.ok || data.is_violation || data.face_count !== 1) {
+        setFaceVerified(false)
+        setCapturedFace(null)
+        setCameraError(data.message || 'Face verification failed. Ensure exactly one face is clearly visible.')
+      } else {
+        setCapturedFace(dataUrl)
+        setFaceVerified(true)
+        setFaceStatusMsg('Face verified and captured!')
+        stopCamera()
+      }
+    } catch {
+      setCameraError('Could not verify face with server. Please try again.')
+    } finally {
+      setFaceChecking(false)
+    }
+  }
+
+  const handleRetakeFace = () => {
+    setCapturedFace(null)
+    setFaceVerified(false)
+    setFaceStatusMsg(null)
+    setCameraError(null)
+    startCamera()
+  }
+
   // Countdown timer
   useEffect(() => {
     if (timeLeft <= 0) return
@@ -72,6 +169,10 @@ export default function OtpVerificationPage({ email, name, role, purpose = 'sign
     e.preventDefault()
     if (otpString.length < 6) { setError('Please enter all 6 digits.'); return }
     if (timeLeft <= 0) { setError('Code has expired. Please request a new one.'); return }
+    if (requiresFaceCapture && (!faceVerified || !capturedFace)) {
+      setError('Please capture and verify your face photo before activating your account.')
+      return
+    }
 
     setLoading(true)
     setError(null)
@@ -81,8 +182,8 @@ export default function OtpVerificationPage({ email, name, role, purpose = 'sign
         : '/auth/password-reset/verify'
 
       const body = purpose === 'signup'
-        ? { email, otp: otpString, role }
-        : { email, otp: otpString, new_password: '' } // ForgotPasswordPage handles reset differently
+        ? { email, otp: otpString, role, face_image: capturedFace }
+        : { email, otp: otpString, new_password: '' }
 
       const res = await fetch(`${API_BASE}${endpoint}`, {
         method: 'POST',
@@ -92,6 +193,7 @@ export default function OtpVerificationPage({ email, name, role, purpose = 'sign
       const data = await res.json()
       if (!res.ok) throw new Error(data.detail || 'Verification failed.')
 
+      stopCamera()
       if (purpose === 'signup') {
         onSuccess(data.access_token, { ...data.user, role })
       } else {
@@ -135,7 +237,7 @@ export default function OtpVerificationPage({ email, name, role, purpose = 'sign
 
       <div className="otp-card">
         {/* Back button */}
-        <button className="otp-back-btn" onClick={onBack} type="button">
+        <button className="otp-back-btn" onClick={() => { stopCamera(); onBack(); }} type="button">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <path d="M19 12H5" /><path d="m12 19-7-7 7-7" />
           </svg>
@@ -144,16 +246,15 @@ export default function OtpVerificationPage({ email, name, role, purpose = 'sign
 
         {/* Icon */}
         <div className="otp-icon">
-          <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+          <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
             <rect width="20" height="16" x="2" y="4" rx="2" />
             <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
           </svg>
         </div>
 
-        <h1 className="otp-title">Verify Your Email</h1>
+        <h1 className="otp-title">Verify Email & Face</h1>
         <p className="otp-subtitle">
-          We sent a 6-digit code to<br />
-          <strong>{email}</strong>
+          We sent a 6-digit code to <strong>{email}</strong>
         </p>
 
         {error && <div className="otp-error"><span>⚠️</span> {error}</div>}
@@ -187,12 +288,52 @@ export default function OtpVerificationPage({ email, name, role, purpose = 'sign
             ))}
           </div>
 
+          {/* Face Capture Section for Signup */}
+          {requiresFaceCapture && (
+            <div className="otp-face-box">
+              <div className="otp-face-header">
+                <span>📷 Identity Face Verification</span>
+                {faceVerified && <span className="otp-face-badge-ok">✓ Verified</span>}
+              </div>
+
+              <canvas ref={canvasRef} style={{ display: 'none' }} />
+
+              {capturedFace ? (
+                <div className="otp-face-preview-wrap">
+                  <img src={capturedFace} alt="Captured face" className="otp-face-img" />
+                  <button type="button" className="otp-face-retake-btn" onClick={handleRetakeFace}>
+                    Retake Photo
+                  </button>
+                </div>
+              ) : cameraActive ? (
+                <div className="otp-face-preview-wrap">
+                  <video ref={videoRef} autoPlay playsInline muted className="otp-face-video" />
+                  <button
+                    type="button"
+                    className="otp-face-capture-btn"
+                    onClick={handleCaptureFace}
+                    disabled={faceChecking}
+                  >
+                    {faceChecking ? 'Checking Face…' : 'Capture Face Photo'}
+                  </button>
+                </div>
+              ) : (
+                <button type="button" className="otp-face-capture-btn" onClick={startCamera}>
+                  Enable Camera for Face Verification
+                </button>
+              )}
+
+              {cameraError && <div className="otp-face-error">⚠️ {cameraError}</div>}
+              {faceStatusMsg && <div className="otp-face-ok-msg">✅ {faceStatusMsg}</div>}
+            </div>
+          )}
+
           <button
             type="submit"
             className="otp-verify-btn"
-            disabled={loading || otpString.length < 6 || timeLeft <= 0}
+            disabled={loading || otpString.length < 6 || timeLeft <= 0 || (requiresFaceCapture && !faceVerified)}
           >
-            {loading ? <span className="spinner" /> : 'Verify'}
+            {loading ? <span className="spinner" /> : 'Verify & Activate Account'}
           </button>
         </form>
 
