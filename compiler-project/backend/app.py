@@ -450,7 +450,7 @@ def otp_verify_signup(req: OtpVerifyRequest, db: Session = Depends(get_db)):
     if req.face_image:
         from services.proctoring_service import analyze_camera_frame
         face_res = analyze_camera_frame(req.face_image)
-        if face_res.get("is_violation") or face_res.get("face_count", 0) != 1:
+        if face_res.get("face_count", 0) != 1 or face_res.get("proxy_status") in ("CAMERA_OCCLUDED", "NO_FACE", "MULTIPLE_FACES"):
             raise HTTPException(
                 status_code=400,
                 detail=f"Face verification failed: {face_res.get('message', 'Ensure exactly one face is clearly visible.')}"

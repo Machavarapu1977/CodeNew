@@ -666,7 +666,7 @@ function App() {
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         setAutoGenError(err.detail || 'Failed to generate test. Please add more questions to the bank.');
-        return;
+        return false;
       }
       const createdTest = await res.json();
       setTestsList(prev => [createdTest, ...prev]);
@@ -678,9 +678,11 @@ function App() {
       setAutoGenTopic('All');
       setAutoGenDifficulty('All');
       setAutoGenNumQuestions(3);
+      return true;
     } catch (err) {
       console.error('Error auto-generating mock test:', err);
       setAutoGenError('Failed to generate test. Check the question bank has enough questions.');
+      return false;
     } finally {
       setIsCreatingTest(false);
     }
@@ -1040,9 +1042,11 @@ function App() {
               </div>
               <form
                 onSubmit={async (e) => {
-                  await handleCreateStudentTest(e);
-                  setIsPracticeMode(false);
-                  setPreExamStep('ready');
+                  const ok = await handleAutoGenerateTest(e);
+                  if (ok) {
+                    setIsPracticeMode(false);
+                    setPreExamStep('ready');
+                  }
                 }}
                 className="id-modal-form"
               >
@@ -1080,6 +1084,52 @@ function App() {
                     />
                   </div>
                 </div>
+                <div className="id-form-row">
+                  <div className="id-form-group flex-1">
+                    <label className="id-form-label">Topic</label>
+                    <select
+                      className="id-form-select"
+                      value={autoGenTopic}
+                      onChange={(e) => setAutoGenTopic(e.target.value)}
+                    >
+                      <option value="All">All Topics</option>
+                      <option value="Arrays">Arrays</option>
+                      <option value="Dynamic Programming">Dynamic Programming</option>
+                      <option value="Graphs">Graphs</option>
+                      <option value="Trees">Trees</option>
+                      <option value="Strings">Strings</option>
+                      <option value="Linked Lists">Linked Lists</option>
+                      <option value="Searching">Searching</option>
+                      <option value="Recursion">Recursion</option>
+                      <option value="General">General</option>
+                    </select>
+                  </div>
+                  <div className="id-form-group flex-1">
+                    <label className="id-form-label">Difficulty</label>
+                    <select
+                      className="id-form-select"
+                      value={autoGenDifficulty}
+                      onChange={(e) => setAutoGenDifficulty(e.target.value)}
+                    >
+                      <option value="All">Balanced (All)</option>
+                      <option value="Easy">Easy Only</option>
+                      <option value="Medium">Medium Only</option>
+                      <option value="Hard">Hard Only</option>
+                    </select>
+                  </div>
+                </div>
+                {autoGenError && (
+                  <div style={{
+                    background: '#fef2f2',
+                    border: '1px solid #fecaca',
+                    borderRadius: '8px',
+                    padding: '0.65rem 0.9rem',
+                    color: '#b91c1c',
+                    fontSize: '0.83rem'
+                  }}>
+                    ⚠️ {autoGenError}
+                  </div>
+                )}
                 <div className="id-modal-footer">
                   <button type="button" className="id-modal-cancel-btn" onClick={() => setIsStudentTestModalOpen(false)}>Cancel</button>
                   <button type="submit" className="id-modal-submit-btn" disabled={isCreatingTest}>

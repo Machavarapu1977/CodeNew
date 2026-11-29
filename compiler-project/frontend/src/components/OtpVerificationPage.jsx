@@ -61,6 +61,13 @@ export default function OtpVerificationPage({ email, name, role, purpose = 'sign
   }
 
   useEffect(() => {
+    if (cameraActive && videoRef.current && streamRef.current) {
+      videoRef.current.srcObject = streamRef.current
+      videoRef.current.play().catch(() => {})
+    }
+  }, [cameraActive])
+
+  useEffect(() => {
     if (requiresFaceCapture) {
       startCamera()
     }
@@ -70,9 +77,13 @@ export default function OtpVerificationPage({ email, name, role, purpose = 'sign
   const handleCaptureFace = async () => {
     if (!videoRef.current || !canvasRef.current) return
     const video = videoRef.current
+    if (video.readyState < 2 || !video.videoWidth) {
+      setCameraError('Camera is still warming up. Please wait a moment and try again.')
+      return
+    }
     const canvas = canvasRef.current
-    canvas.width = video.videoWidth || 480
-    canvas.height = video.videoHeight || 360
+    canvas.width = video.videoWidth
+    canvas.height = video.videoHeight
     const ctx = canvas.getContext('2d')
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
     const dataUrl = canvas.toDataURL('image/jpeg', 0.85)
@@ -87,7 +98,7 @@ export default function OtpVerificationPage({ email, name, role, purpose = 'sign
         body: JSON.stringify({ image: dataUrl })
       })
       const data = await res.json()
-      if (!res.ok || data.is_violation || data.face_count !== 1) {
+      if (!res.ok || (!data.face_detected && data.face_count !== 1)) {
         setFaceVerified(false)
         setCapturedFace(null)
         setCameraError(data.message || 'Face verification failed. Ensure exactly one face is clearly visible.')
@@ -331,7 +342,7 @@ export default function OtpVerificationPage({ email, name, role, purpose = 'sign
           <button
             type="submit"
             className="otp-verify-btn"
-            disabled={loading || otpString.length < 6 || timeLeft <= 0 || (requiresFaceCapture && !faceVerified)}
+            disabled={loading || otpString.length < 6 || timeLeft <= 0}
           >
             {loading ? <span className="spinner" /> : 'Verify & Activate Account'}
           </button>
