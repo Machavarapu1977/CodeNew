@@ -1418,7 +1418,12 @@ async def proctoring_websocket(
     and camera frames to detect face presence and proxy candidates.
     Logs events into the Violations table and raises soft/hard flags based on severity thresholds.
     """
-    from services.proctoring_service import record_violation, analyze_camera_frame
+    from services.proctoring_service import (
+        record_violation,
+        analyze_camera_frame,
+        verify_registered_face,
+        record_test_face_capture,
+    )
     from database import SessionLocal
 
     str_test_id = str(test_id)
@@ -1427,7 +1432,11 @@ async def proctoring_websocket(
     db = SessionLocal()
     consecutive_multi_face = 0
     last_camera_violation_ts: dict[str, float] = {}
+    last_identity_check_ts = 0.0
+    last_face_record_ts = 0.0
     CAMERA_VIOLATION_COOLDOWN_SEC = 8.0
+    IDENTITY_CHECK_INTERVAL_SEC = 15.0
+    FACE_RECORD_INTERVAL_SEC = 30.0
     try:
         import time as _time
         # Acknowledge connection
@@ -1441,6 +1450,7 @@ async def proctoring_websocket(
             data = await websocket.receive_json()
             event_type = data.get("type", "UNKNOWN")
             student_name = data.get("student_name", "Student")
+            student_email = data.get("student_email")
             details = data.get("details", {}) or {}
 
             # Handle Camera Frame Analysis
@@ -1463,9 +1473,68 @@ async def proctoring_websocket(
                 else:
                     consecutive_multi_face = 0
 
+                now_ts = _time.monotonic()
+
+                # When a single face is visible, periodically validate against registered face & record snapshot
+                identity_res = None
+                if analysis.get("face_count", 0) == 1 and proxy_status in ("VERIFIED_SINGLE_FACE", "LOOKING_AWAY", "VERIFIED_ACTIVE"):
+                    should_check_id = (last_identity_check_ts == 0.0) or ((now_ts - last_identity_check_ts) >= IDENTITY_CHECK_INTERVAL_SEC)
+                    should_record = (last_face_record_ts == 0.0) or ((now_ts - last_face_record_ts) >= FACE_RECORD_INTERVAL_SEC)
+
+                    if should_check_id or should_record:
+                        identity_res = verify_registered_face(
+                            image_b64, db, email=student_email, student_name=student_name
+                        )
+                        last_identity_check_ts = now_ts
+
+                        is_mismatch = identity_res.get("has_registered_face") and not identity_res.get("matched")
+                        if should_record or is_mismatch:
+                            record_test_face_capture(
+                                db=db,
+                                base64_image_data=image_b64,
+                                test_id=test_id,
+                                user_id=identity_res.get("user_id"),
+                                student_email=student_email,
+                                student_name=student_name,
+                                identity_matched=identity_res.get("matched") if identity_res.get("has_registered_face") else None,
+                                similarity=identity_res.get("similarity"),
+                                status="FACE_MISMATCH" if is_mismatch else "VERIFIED_MATCH",
+                            )
+                            last_face_record_ts = now_ts
+
+                        if is_mismatch:
+                            last_mismatch_ts = last_camera_violation_ts.get("FACE_MISMATCH", 0.0)
+                            if (now_ts - last_mismatch_ts) >= CAMERA_VIOLATION_COOLDOWN_SEC:
+                                last_camera_violation_ts["FACE_MISMATCH"] = now_ts
+                                result = record_violation(
+                                    db=db,
+                                    test_id=test_id,
+                                    student_name=student_name,
+                                    event_type="FACE_MISMATCH",
+                                    details={
+                                        "proxy_status": "FACE_MISMATCH",
+                                        "similarity": identity_res.get("similarity"),
+                                        "message": identity_res.get("reason"),
+                                    },
+                                    severity_override="SOFT",
+                                )
+                                result["proxy_status"] = "FACE_MISMATCH"
+                                result["face_count"] = 1
+                                result["identity_matched"] = False
+                                result["message"] = identity_res.get("reason")
+                                await websocket.send_json(result)
+                            else:
+                                await websocket.send_json({
+                                    "status": "OK",
+                                    "proxy_status": "FACE_MISMATCH",
+                                    "face_count": 1,
+                                    "identity_matched": False,
+                                    "message": identity_res.get("reason"),
+                                })
+                            continue
+
                 if analysis.get("is_violation"):
                     violation_event = analysis.get("event_type", "PROXY_SUSPECT")
-                    now_ts = _time.monotonic()
                     last_ts = last_camera_violation_ts.get(violation_event, 0.0)
 
                     # Debounce repeated camera flags within cooldown so brief incidents
@@ -1486,7 +1555,7 @@ async def proctoring_websocket(
                     details["message"] = analysis.get("message")
 
                     # Let record_violation apply policy escalation (e.g. MULTIPLE_FACES -> SOFT first, HARD on repeat)
-                    sev_override = None if violation_event in ("MULTIPLE_FACES", "CAMERA_TAMPER") else analysis.get("suggested_severity", "SOFT")
+                    sev_override = None if violation_event in ("MULTIPLE_FACES", "CAMERA_TAMPER", "NO_FACE", "LOOKING_AWAY") else analysis.get("suggested_severity", "SOFT")
 
                     result = record_violation(
                         db=db,
@@ -1506,6 +1575,7 @@ async def proctoring_websocket(
                         "status": "OK",
                         "proxy_status": analysis.get("proxy_status", "VERIFIED_SINGLE_FACE"),
                         "face_count": analysis.get("face_count", 1),
+                        "identity_matched": identity_res.get("matched") if identity_res else True,
                         "message": analysis.get("message", "Candidate verified.")
                     })
 
@@ -1578,9 +1648,15 @@ def log_manual_violation(req: ViolationCreate, db: Session = Depends(get_db)):
 def check_face_endpoint(req: CheckFaceRequest, db: Session = Depends(get_db)):
     """
     Endpoint for pre-exam face verification, periodic presence check,
-    and strict signup verification (clarity, liveness, and duplicate-face check).
+    registered-identity matching, face recording, and strict signup verification.
     """
-    from services.proctoring_service import analyze_camera_frame, check_image_quality, check_duplicate_face
+    from services.proctoring_service import (
+        analyze_camera_frame,
+        check_image_quality,
+        check_duplicate_face,
+        verify_registered_face,
+        record_test_face_capture,
+    )
 
     # Optional strict liveness & clarity check (used during account signup)
     if req.check_liveness:
@@ -1599,6 +1675,7 @@ def check_face_endpoint(req: CheckFaceRequest, db: Session = Depends(get_db)):
     face_count = result.get("face_count", 0)
     proxy_status = result.get("proxy_status", "NO_FACE")
     is_violation = result.get("is_violation", False)
+    message = result.get("message", "")
     # A candidate face is present if exactly 1 face is visible and not occluded or multiple
     is_face_confirmed = (face_count == 1 and proxy_status in ("VERIFIED_SINGLE_FACE", "LOOKING_AWAY", "VERIFIED_ACTIVE"))
 
@@ -1615,13 +1692,57 @@ def check_face_endpoint(req: CheckFaceRequest, db: Session = Depends(get_db)):
                 "is_violation": True
             }
 
+    # Validate against the face registered during email & face verification
+    identity_matched = None
+    has_registered_face = None
+    similarity = None
+    user_id = None
+    if is_face_confirmed and req.check_identity:
+        id_res = verify_registered_face(req.image, db, email=req.email, student_name=req.student_name)
+        identity_matched = id_res.get("matched")
+        has_registered_face = id_res.get("has_registered_face")
+        similarity = id_res.get("similarity")
+        user_id = id_res.get("user_id")
+        if has_registered_face and not identity_matched:
+            is_face_confirmed = False
+            proxy_status = "FACE_MISMATCH"
+            is_violation = True
+            message = id_res.get("reason", "Face does not match the face registered during email verification.")
+
+    # Record face snapshot when requested (e.g. pre-exam camera setup)
+    recorded_face_id = None
+    if req.record_face and req.image and face_count == 1:
+        recorded_face_id = record_test_face_capture(
+            db=db,
+            base64_image_data=req.image,
+            test_id=req.test_id,
+            user_id=user_id,
+            student_email=req.email,
+            student_name=req.student_name or "Student",
+            identity_matched=identity_matched if has_registered_face else None,
+            similarity=similarity,
+            status=proxy_status,
+        )
+
     return {
         "face_detected": is_face_confirmed,
         "face_count": face_count,
         "proxy_status": proxy_status,
-        "message": result.get("message", ""),
+        "message": message,
         "confidence": result.get("confidence", 0.0),
-        "is_violation": is_violation
+        "is_violation": is_violation,
+        "identity_matched": identity_matched,
+        "has_registered_face": has_registered_face,
+        "similarity": similarity,
+        "recorded_face_id": recorded_face_id,
     }
+
+
+@app.get("/tests/{test_id}/face-records")
+def get_face_records_for_test(test_id: int, db: Session = Depends(get_db)):
+    """Retrieve recorded face capture audit entries for a coding test."""
+    from services.proctoring_service import get_test_face_records
+    records = get_test_face_records(db, test_id=test_id)
+    return {"test_id": test_id, "face_records": records, "total_records": len(records)}
 
 

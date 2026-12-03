@@ -4,6 +4,7 @@ import './ProctoringWidget.css';
 export default function ProctoringWidget({
   testId,
   studentName,
+  studentEmail,
   onViolationOccurred,
   onTerminateTest,
   isExamFinished
@@ -50,12 +51,13 @@ export default function ProctoringWidget({
         type,
         test_id: testId || 1,
         student_name: studentName || 'Student',
+        student_email: studentEmail || '',
         details,
         image,
         timestamp: Date.now()
       }));
     }
-  }, [isExamFinished, testId, studentName]);
+  }, [isExamFinished, testId, studentName, studentEmail]);
 
   // Display toast alert for violations
   const triggerAlert = (data) => {
@@ -386,6 +388,8 @@ export default function ProctoringWidget({
         return <span className="proctor-badge badge-yellow">⚠️ No Face in View</span>;
       case 'LOOKING_AWAY':
         return <span className="proctor-badge badge-yellow">👀 Face Looking Away</span>;
+      case 'FACE_MISMATCH':
+        return <span className="proctor-badge badge-yellow">⚠️ Identity Mismatch</span>;
       case 'CAMERA_OCCLUDED':
         return <span className="proctor-badge badge-red">🚫 Camera Blocked</span>;
       case 'CAMERA_DISABLED':
@@ -476,21 +480,9 @@ export default function ProctoringWidget({
                 </div>
               )}
 
-              {/* Status overlay bar */}
+              {/* Status overlay bar (camera cannot be muted during active test) */}
               <div className="pip-overlay-bar">
-                <span>{isConnected ? '⚡ Stream Live' : '🔄 Connecting...'}</span>
-                {isCameraActive && (
-                  <button
-                    className="pip-cam-toggle-btn"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      stopCamera();
-                    }}
-                    title="Turn camera off"
-                  >
-                    Mute Cam
-                  </button>
-                )}
+                <span>{isConnected ? '⚡ Stream Live · Recording' : '🔄 Connecting...'}</span>
               </div>
             </div>
 

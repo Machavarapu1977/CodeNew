@@ -172,7 +172,7 @@ function App() {
       try {
         const key = `attemptedTests_${user?.email || user?.id || 'guest'}`;
         localStorage.setItem(key, JSON.stringify(updated));
-      } catch {}
+      } catch { }
       return updated;
     });
   };
@@ -186,7 +186,7 @@ function App() {
       if (parsed && parsed.role === 'Student') {
         return localStorage.getItem('activeTestId') ? 'ready' : 'hub';
       }
-    } catch {}
+    } catch { }
     return 'idle';
   });
   const [pendingTestInfo, setPendingTestInfo] = useState(null); // test object queued before pre-exam flow
@@ -210,6 +210,30 @@ function App() {
   const [autoGenError, setAutoGenError] = useState('');
 
   // Exam countdown timer
+  const [isFullscreen, setIsFullscreen] = useState(Boolean(document.fullscreenElement));
+
+  const enterFullscreen = () => {
+    try {
+      if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
+        document.documentElement.requestFullscreen().catch(() => { });
+      }
+    } catch { }
+  };
+
+  const exitFullscreen = () => {
+    try {
+      if (document.fullscreenElement && document.exitFullscreen) {
+        document.exitFullscreen().catch(() => { });
+      }
+    } catch { }
+  };
+
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
   useEffect(() => {
     if (selectedRole !== 'Student' || isExamFinished || isPracticeMode || preExamStep !== 'ready') return;
 
@@ -371,6 +395,7 @@ function App() {
       setSubmissionNoteData(fallbackAttempt);
       setShowSubmissionNote(true);
     } finally {
+      exitFullscreen();
       // Mark exam as finished and clear active test from storage
       setIsExamFinished(true);
       setSelectedTestId(null);
@@ -894,6 +919,7 @@ function App() {
 
   // Shared logout handler (defined before the role renders)
   const handleLogout = () => {
+    exitFullscreen();
     setSelectedRole(null);
     setInstructorName('');
     setInstructorNameInput('');
@@ -937,11 +963,15 @@ function App() {
   if (selectedRole === 'Student' && preExamStep === 'camera') {
     return (
       <CameraPermissionModal
+        userEmail={user?.email}
+        studentName={studentName || user?.name}
+        testId={pendingTestInfo?.id || selectedTest?.id}
         onPermissionsGranted={() => {
           sessionStorage.setItem('proctoringVerified', 'true');
           const tInfo = pendingTestInfo;
           setPendingTestInfo(null);
           setPreExamStep('ready');
+          enterFullscreen();
           if (tInfo) {
             handleTestSelect(tInfo, true);
           } else if (selectedTest) {
@@ -1042,6 +1072,7 @@ function App() {
               </div>
               <form
                 onSubmit={async (e) => {
+                  enterFullscreen();
                   const ok = await handleAutoGenerateTest(e);
                   if (ok) {
                     setIsPracticeMode(false);
@@ -1226,6 +1257,7 @@ function App() {
                 className="finish-exam-btn"
                 style={{ background: '#0f172a' }}
                 onClick={() => {
+                  exitFullscreen();
                   setIsPracticeMode(false);
                   setPreExamStep('hub');
                 }}
@@ -1233,12 +1265,24 @@ function App() {
                 ← Back to Tests & Practice
               </button>
             ) : (
-              <button
-                className="finish-exam-btn"
-                onClick={handleFinishExamClick}
-              >
-                Finish Exam
-              </button>
+              <>
+                {!isFullscreen && !isExamFinished && (
+                  <button
+                    type="button"
+                    className="student-test-btn"
+                    onClick={enterFullscreen}
+                    title="Enable Fullscreen Test View"
+                  >
+                    ⛶ Enter Fullscreen
+                  </button>
+                )}
+                <button
+                  className="finish-exam-btn"
+                  onClick={handleFinishExamClick}
+                >
+                  Finish Exam
+                </button>
+              </>
             )}
             <button className="logout-btn" onClick={handleLogout}>
               Logout
@@ -1743,7 +1787,7 @@ function App() {
                 <div className="finish-summary-item">
                   <span className="summary-label">Time Taken</span>
                   <span className="summary-val">
-                    {String(Math.floor(submissionNoteData.timeTakenSeconds / 60)).padStart(2,'0')}:{String(submissionNoteData.timeTakenSeconds % 60).padStart(2,'0')}
+                    {String(Math.floor(submissionNoteData.timeTakenSeconds / 60)).padStart(2, '0')}:{String(submissionNoteData.timeTakenSeconds % 60).padStart(2, '0')}
                   </span>
                 </div>
                 <div className="finish-summary-item">
@@ -1812,6 +1856,7 @@ function App() {
           <ProctoringWidget
             testId={selectedTestId || selectedTest?.id || 1}
             studentName={studentName || user?.name || 'Student'}
+            studentEmail={user?.email || ''}
             onViolationOccurred={(data) => {
               console.log('[Proctoring] Violation:', data);
             }}

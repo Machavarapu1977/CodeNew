@@ -60,6 +60,10 @@ class CheckFaceRequest(BaseModel):
     prev_image: str | None = None
     check_liveness: bool = False
     check_duplicate: bool = False
+    check_identity: bool = False
+    record_face: bool = False
+    test_id: int | None = None
+    student_name: str | None = None
     email: str | None = None
 
 class UserResponse(BaseModel):

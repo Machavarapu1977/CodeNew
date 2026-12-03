@@ -1,14 +1,14 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import './CameraPermissionModal.css';
 
-export default function CameraPermissionModal({ onPermissionsGranted, onBack }) {
+export default function CameraPermissionModal({ userEmail, studentName, testId, onPermissionsGranted, onBack }) {
   // 'idle' | 'requesting' | 'granted' | 'denied'
   const [cameraStatus, setCameraStatus] = useState('idle');
   const [audioStatus, setAudioStatus] = useState('idle');
   const [error, setError] = useState(null);
   const [stream, setStream] = useState(null);
 
-  // Face detection state: { status: 'idle'|'checking'|'verified'|'no_face'|'multiple'|'occluded'|'error', message: string, faceCount: number }
+  // Face detection state: { status: 'idle'|'checking'|'verified'|'no_face'|'multiple'|'occluded'|'mismatch'|'error', message: string, faceCount: number }
   const [faceState, setFaceState] = useState({
     status: 'idle',
     message: 'Camera not active yet.',
@@ -20,6 +20,7 @@ export default function CameraPermissionModal({ onPermissionsGranted, onBack }) 
   const streamRef = useRef(null);
   const checkIntervalRef = useRef(null);
   const isCheckingRef = useRef(false);
+  const lastRecordedStatusRef = useRef(null);
 
   // Stop media tracks helper - only when explicitly needed or on unmount
   const stopAllTracks = () => {
@@ -70,10 +71,18 @@ export default function CameraPermissionModal({ onPermissionsGranted, onBack }) 
 
       const host = window.location.hostname || '127.0.0.1';
       const protocol = window.location.protocol === 'https:' ? 'https:' : 'http:';
+      const shouldRecord = lastRecordedStatusRef.current === null;
       const res = await fetch(`${protocol}//${host}:8000/proctoring/check-face`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ image: imageBase64 })
+        body: JSON.stringify({
+          image: imageBase64,
+          email: userEmail || undefined,
+          student_name: studentName || undefined,
+          test_id: testId || undefined,
+          check_identity: Boolean(userEmail || studentName),
+          record_face: shouldRecord
+        })
       });
 
       if (!res.ok) {
@@ -81,11 +90,22 @@ export default function CameraPermissionModal({ onPermissionsGranted, onBack }) 
       }
 
       const data = await res.json();
+      if (data.recorded_face_id) {
+        lastRecordedStatusRef.current = data.proxy_status;
+      }
 
       if (data.face_detected) {
         setFaceState({
           status: 'verified',
-          message: 'Face verified — single candidate in frame.',
+          message: data.has_registered_face
+            ? 'Identity verified — matches your registered signup face.'
+            : 'Face verified — single candidate in frame.',
+          faceCount: 1
+        });
+      } else if (data.proxy_status === 'FACE_MISMATCH') {
+        setFaceState({
+          status: 'mismatch',
+          message: data.message || 'Face does not match the face registered during email verification.',
           faceCount: 1
         });
       } else if (data.proxy_status === 'MULTIPLE_FACES' || data.face_count > 1) {
@@ -173,6 +193,10 @@ export default function CameraPermissionModal({ onPermissionsGranted, onBack }) 
 
   const handleProceed = () => {
     if (cameraStatus !== 'granted' || faceState.status !== 'verified') return;
+    // Enter fullscreen synchronously from the user's click gesture
+    if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
+      document.documentElement.requestFullscreen().catch(() => {});
+    }
     stopAllTracks();
     // Allow short 300ms window for browser camera hardware release
     setTimeout(() => {
@@ -247,6 +271,11 @@ export default function CameraPermissionModal({ onPermissionsGranted, onBack }) 
                 🚫 Camera occluded or dark
               </div>
             )}
+            {faceState.status === 'mismatch' && (
+              <div className="cam-perm-face-badge danger">
+                🚨 Face mismatch with registered profile
+              </div>
+            )}
           </div>
 
           {!stream && (
@@ -295,16 +324,17 @@ export default function CameraPermissionModal({ onPermissionsGranted, onBack }) 
           </div>
 
           {/* Face Detection Verification row */}
-          <div className={`cam-perm-status-item ${isFaceVerified ? 'item-granted' : faceState.status === 'no_face' || faceState.status === 'multiple' || faceState.status === 'occluded' ? 'item-warning' : ''}`}>
+          <div className={`cam-perm-status-item ${isFaceVerified ? 'item-granted' : faceState.status === 'no_face' || faceState.status === 'multiple' || faceState.status === 'occluded' || faceState.status === 'mismatch' ? 'item-warning' : ''}`}>
             <span className="perm-status-icon">
-              {isFaceVerified ? '✅' : faceState.status === 'no_face' ? '⚠️' : faceState.status === 'multiple' ? '🚨' : faceState.status === 'checking' ? '🔍' : '○'}
+              {isFaceVerified ? '✅' : faceState.status === 'no_face' ? '⚠️' : (faceState.status === 'multiple' || faceState.status === 'mismatch') ? '🚨' : faceState.status === 'checking' ? '🔍' : '○'}
             </span>
             <div className="cam-perm-status-text">
-              <span className="cam-perm-status-label">AI Face Detection Pre-Check</span>
+              <span className="cam-perm-status-label">AI Face &amp; Identity Verification</span>
               <span className="cam-perm-status-desc">
                 {faceState.status === 'idle' && 'Starts automatically once camera is allowed'}
-                {faceState.status === 'checking' && 'Analyzing camera stream for candidate face…'}
-                {faceState.status === 'verified' && 'Single candidate confirmed — ready to begin'}
+                {faceState.status === 'checking' && 'Validating face against your registered account…'}
+                {faceState.status === 'verified' && faceState.message}
+                {faceState.status === 'mismatch' && 'Face does not match your registered signup face. Only the registered candidate may start.'}
                 {faceState.status === 'no_face' && 'No face visible. Center your face directly in front of the lens.'}
                 {faceState.status === 'multiple' && `Warning: ${faceState.faceCount} faces detected. Candidate must be alone.`}
                 {faceState.status === 'occluded' && 'Camera is blocked, covered, or too dim.'}

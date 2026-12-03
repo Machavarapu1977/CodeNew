@@ -118,3 +118,18 @@ class Violation(Base):
 
     test = relationship("Test", backref="violations")
 
+
+class TestFaceRecord(Base):
+    """Stores captured face snapshots and registered-face validation results during test attempts."""
+    __tablename__ = "test_face_records"
+    id = Column(Integer, primary_key=True, index=True)
+    test_id = Column(Integer, ForeignKey("tests.id", ondelete="CASCADE"), nullable=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    student_email = Column(String(255), nullable=True, index=True)
+    student_name = Column(String(255), nullable=False, index=True)
+    face_image = Column(Text, nullable=False)
+    identity_matched = Column(Boolean, nullable=True)
+    similarity = Column(String(32), nullable=True)
+    status = Column(String(50), nullable=False, default="RECORDED")
+    captured_at = Column(DateTime, default=datetime.utcnow)
+

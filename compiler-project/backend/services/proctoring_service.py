@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 from datetime import datetime
 from sqlalchemy.orm import Session
-from models import Violation, User
+from models import Violation, User, TestFaceRecord
 
 # Paths & Models
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -36,7 +36,8 @@ SECONDARY_FACE_AREA_RATIO = 0.25    # 2nd face must be >= 25% of primary face ar
 SIGNUP_MIN_CONFIDENCE = 0.70        # clear frontal face confidence for registration
 BLUR_LAPLACIAN_THRESHOLD = 45.0     # whole-frame sharpness floor
 FACE_BLUR_THRESHOLD = 55.0          # face-ROI sharpness floor
-SFACE_COSINE_THRESHOLD = 0.363      # SFace cosine similarity for "same person"
+SFACE_COSINE_THRESHOLD = 0.363      # SFace cosine similarity for duplicate-face rejection
+IDENTITY_MATCH_THRESHOLD = 0.32     # SFace cosine similarity for registered user verification
 
 # Cache singleton instances + locks for thread-safe OpenCV calls
 _face_detector = None
@@ -367,6 +368,23 @@ def _extract_face_embedding(frame, face_box):
         return None
 
 
+def _extract_embedding_from_b64(base64_image_data: str):
+    """Decode base64 image, detect primary face (aspect-preserving), and return SFace embedding or None."""
+    recognizer = get_face_recognizer()
+    detector = get_face_detector()
+    if recognizer is None or detector is None:
+        return None
+    frame = _decode_frame(base64_image_data)
+    if frame is None or frame.size == 0:
+        return None
+    resized, rw, rh = _resize_keep_aspect(frame, max_dim=320)
+    raw_faces, rw, rh = _detect_faces_safe(detector, resized)
+    faces = _filter_faces(raw_faces, rw, rh)
+    if faces is None or len(faces) == 0:
+        return None
+    return _extract_face_embedding(resized, faces[0])
+
+
 def check_duplicate_face(
     base64_image_data: str,
     db: Session,
@@ -383,24 +401,12 @@ def check_duplicate_face(
         return {"duplicate": False, "matched_email": None, "reason": "Face recognition model not available."}
 
     try:
-        frame = _decode_frame(base64_image_data)
-        if frame is None:
-            return {"duplicate": False, "matched_email": None, "reason": "Could not decode image."}
-
-        detector = get_face_detector()
-        if detector is None:
+        if get_face_detector() is None:
             return {"duplicate": False, "matched_email": None, "reason": "Face detector unavailable."}
 
-        resized, rw, rh = _resize_keep_aspect(frame, max_dim=320)
-        raw_faces, rw, rh = _detect_faces_safe(detector, resized)
-        faces = _filter_faces(raw_faces, rw, rh)
-
-        if faces is None or len(faces) == 0:
-            return {"duplicate": False, "matched_email": None, "reason": "No face detected in submitted image."}
-
-        new_embedding = _extract_face_embedding(resized, faces[0])
+        new_embedding = _extract_embedding_from_b64(base64_image_data)
         if new_embedding is None:
-            return {"duplicate": False, "matched_email": None, "reason": "Could not extract face embedding."}
+            return {"duplicate": False, "matched_email": None, "reason": "No clear face detected in submitted image."}
 
         query = db.query(User).filter(User.reference_face_image.isnot(None))
         if exclude_user_id is not None:
@@ -411,15 +417,7 @@ def check_duplicate_face(
 
         for user in users_with_faces:
             try:
-                ref_frame = _decode_frame(user.reference_face_image)
-                if ref_frame is None:
-                    continue
-                ref_resized, rrw, rrh = _resize_keep_aspect(ref_frame, max_dim=320)
-                ref_raw, rrw, rrh = _detect_faces_safe(detector, ref_resized)
-                ref_faces = _filter_faces(ref_raw, rrw, rrh)
-                if ref_faces is None or len(ref_faces) == 0:
-                    continue
-                ref_embedding = _extract_face_embedding(ref_resized, ref_faces[0])
+                ref_embedding = _extract_embedding_from_b64(user.reference_face_image)
                 if ref_embedding is None:
                     continue
 
@@ -443,6 +441,137 @@ def check_duplicate_face(
     except Exception as e:
         print(f"[Proctoring] Duplicate face check error: {e}")
         return {"duplicate": False, "matched_email": None, "reason": f"Check error: {str(e)}"}
+
+
+def verify_registered_face(
+    base64_image_data: str,
+    db: Session,
+    email: str | None = None,
+    student_name: str | None = None
+) -> dict:
+    """
+    Validate a live camera frame against the User.reference_face_image captured
+    during email & face verification.
+    """
+    user = None
+    if email:
+        user = db.query(User).filter(User.email == email.strip().lower()).first()
+    if user is None and student_name:
+        user = db.query(User).filter(User.name == student_name).first()
+
+    if user is None or not user.reference_face_image:
+        return {
+            "has_registered_face": False,
+            "matched": True,
+            "similarity": None,
+            "user_id": user.id if user else None,
+            "reason": "No reference face registered for this account."
+        }
+
+    recognizer = get_face_recognizer()
+    if recognizer is None or get_face_detector() is None:
+        return {
+            "has_registered_face": True,
+            "matched": True,
+            "similarity": None,
+            "user_id": user.id,
+            "reason": "Face recognition model unavailable; skipping identity comparison."
+        }
+
+    try:
+        ref_embedding = _extract_embedding_from_b64(user.reference_face_image)
+        live_embedding = _extract_embedding_from_b64(base64_image_data)
+        if ref_embedding is None or live_embedding is None:
+            return {
+                "has_registered_face": True,
+                "matched": False,
+                "similarity": 0.0,
+                "user_id": user.id,
+                "reason": "Could not extract face features for comparison."
+            }
+
+        with _recognizer_lock:
+            cosine_score = float(recognizer.match(live_embedding, ref_embedding, cv2.FaceRecognizerSF_FR_COSINE))
+        matched = cosine_score >= IDENTITY_MATCH_THRESHOLD
+        return {
+            "has_registered_face": True,
+            "matched": matched,
+            "similarity": round(cosine_score, 4),
+            "user_id": user.id,
+            "reason": (
+                "Face matches registered account identity."
+                if matched
+                else "Face does not match the face registered during email verification."
+            )
+        }
+    except Exception as e:
+        print(f"[Proctoring] Identity verification error: {e}")
+        return {
+            "has_registered_face": True,
+            "matched": True,
+            "similarity": None,
+            "user_id": user.id,
+            "reason": f"Identity check error: {e}"
+        }
+
+
+def record_test_face_capture(
+    db: Session,
+    base64_image_data: str,
+    test_id: int | None = None,
+    user_id: int | None = None,
+    student_email: str | None = None,
+    student_name: str = "Student",
+    identity_matched: bool | None = None,
+    similarity: float | None = None,
+    status: str = "RECORDED"
+) -> int | None:
+    """Persist a face capture record for a candidate attempting a test."""
+    if not base64_image_data:
+        return None
+    try:
+        if user_id is None and student_email:
+            u = db.query(User).filter(User.email == student_email.strip().lower()).first()
+            if u:
+                user_id = u.id
+        rec = TestFaceRecord(
+            test_id=test_id,
+            user_id=user_id,
+            student_email=student_email.strip().lower() if student_email else None,
+            student_name=student_name or "Student",
+            face_image=base64_image_data,
+            identity_matched=identity_matched,
+            similarity=str(similarity) if similarity is not None else None,
+            status=status,
+            captured_at=datetime.utcnow()
+        )
+        db.add(rec)
+        db.commit()
+        db.refresh(rec)
+        return rec.id
+    except Exception as e:
+        print(f"[Proctoring] Failed to record test face capture: {e}")
+        db.rollback()
+        return None
+
+
+def get_test_face_records(db: Session, test_id: int) -> list[dict]:
+    """Retrieve recorded face audit metadata for a given test."""
+    rows = db.query(TestFaceRecord).filter(TestFaceRecord.test_id == test_id).order_by(TestFaceRecord.captured_at.desc()).all()
+    return [
+        {
+            "id": r.id,
+            "test_id": r.test_id,
+            "user_id": r.user_id,
+            "student_email": r.student_email,
+            "student_name": r.student_name,
+            "identity_matched": r.identity_matched,
+            "similarity": r.similarity,
+            "status": r.status,
+            "captured_at": r.captured_at.isoformat() if r.captured_at else None,
+        }
+        for r in rows
+    ]
 
 
 def analyze_camera_frame(base64_image_data: str) -> dict:
@@ -612,11 +741,9 @@ def record_violation(
         elif event_type in ("TAB_SWITCH", "WINDOW_BLUR"):
             # Escalate to HARD flag after 2 soft warnings
             severity = "HARD" if prior_same_event_count >= 2 else "SOFT"
-        elif event_type == "NO_FACE":
-            # Escalate to HARD flag after repeated face absence
-            severity = "HARD" if prior_same_event_count >= 3 else "SOFT"
-        elif event_type == "LOOKING_AWAY":
-            severity = "HARD" if prior_same_event_count >= 4 else "SOFT"
+        elif event_type in ("NO_FACE", "LOOKING_AWAY", "FACE_MISMATCH"):
+            # Log face warnings as SOFT so face recording never blocks running/submitting code
+            severity = "SOFT"
         else:
             severity = "SOFT"
 
