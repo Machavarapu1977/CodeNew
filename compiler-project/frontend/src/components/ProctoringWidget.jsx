@@ -349,7 +349,7 @@ export default function ProctoringWidget({
     }
   }, [cameraStream, isCameraActive]);
 
-  // Frame capture loop for proxy & face detection (every 2.5 seconds)
+  // Frame capture loop for proxy & face detection (every 3 seconds)
   useEffect(() => {
     if (!isCameraActive || isExamFinished) {
       if (frameIntervalRef.current) clearInterval(frameIntervalRef.current);
@@ -364,16 +364,16 @@ export default function ProctoringWidget({
       ctx.drawImage(videoRef.current, 0, 0, 320, 240);
 
       // Extract low-overhead JPEG base64
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.65);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.70);
       sendTelemetry('CAMERA_FRAME', {
         timestamp: Date.now()
       }, dataUrl);
-    }, 2500);
+    }, 3000);
 
     return () => {
       if (frameIntervalRef.current) clearInterval(frameIntervalRef.current);
     };
-  }, [isCameraActive, isExamFinished]);
+  }, [isCameraActive, isExamFinished, sendTelemetry]);
 
   // Status Badge UI helper
   const renderStatusBadge = () => {

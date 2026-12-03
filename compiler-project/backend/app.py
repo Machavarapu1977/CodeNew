@@ -448,12 +448,30 @@ def otp_verify_signup(req: OtpVerifyRequest, db: Session = Depends(get_db)):
 
     # Verify reference face image if provided (required during UI signup)
     if req.face_image:
-        from services.proctoring_service import analyze_camera_frame
+        from services.proctoring_service import analyze_camera_frame, check_image_quality, check_duplicate_face
+
+        # 1. Image quality & liveness gate (blur, brightness, glare, color, face size, temporal diff)
+        quality = check_image_quality(req.face_image, prev_base64=req.face_prev_image)
+        if not quality.get("ok"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Face verification failed: {quality.get('reason', 'Please retake your photo.')}"
+            )
+
+        # 2. Face detection (single face, not occluded)
         face_res = analyze_camera_frame(req.face_image)
         if face_res.get("face_count", 0) != 1 or face_res.get("proxy_status") in ("CAMERA_OCCLUDED", "NO_FACE", "MULTIPLE_FACES"):
             raise HTTPException(
                 status_code=400,
                 detail=f"Face verification failed: {face_res.get('message', 'Ensure exactly one face is clearly visible.')}"
+            )
+
+        # 3. Duplicate face check — ensure each face is registered to at most one account
+        dup_result = check_duplicate_face(req.face_image, db, exclude_email=email)
+        if dup_result.get("duplicate"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"This face is already registered to another account ({dup_result.get('matched_email', 'unknown')}). Each person may only register once."
             )
 
     # OTP is valid — create user
@@ -1407,7 +1425,11 @@ async def proctoring_websocket(
     await proctoring_manager.connect(websocket, str_test_id)
 
     db = SessionLocal()
+    consecutive_multi_face = 0
+    last_camera_violation_ts: dict[str, float] = {}
+    CAMERA_VIOLATION_COOLDOWN_SEC = 8.0
     try:
+        import time as _time
         # Acknowledge connection
         await websocket.send_json({
             "status": "CONNECTED",
@@ -1425,14 +1447,46 @@ async def proctoring_websocket(
             if event_type == "CAMERA_FRAME":
                 image_b64 = data.get("image", "")
                 analysis = analyze_camera_frame(image_b64)
+                proxy_status = analysis.get("proxy_status", "NO_FACE")
+
+                if proxy_status == "MULTIPLE_FACES":
+                    consecutive_multi_face += 1
+                    # Require 2 consecutive MULTIPLE_FACES frames to filter out single-frame glitches
+                    if consecutive_multi_face < 2:
+                        await websocket.send_json({
+                            "status": "OK",
+                            "proxy_status": "VERIFIED_SINGLE_FACE",
+                            "face_count": 1,
+                            "message": "Monitoring active (re-verifying frame)."
+                        })
+                        continue
+                else:
+                    consecutive_multi_face = 0
 
                 if analysis.get("is_violation"):
                     violation_event = analysis.get("event_type", "PROXY_SUSPECT")
-                    details["proxy_status"] = analysis.get("proxy_status")
+                    now_ts = _time.monotonic()
+                    last_ts = last_camera_violation_ts.get(violation_event, 0.0)
+
+                    # Debounce repeated camera flags within cooldown so brief incidents
+                    # don't pile up multiple hard flags in seconds and terminate the exam.
+                    if (now_ts - last_ts) < CAMERA_VIOLATION_COOLDOWN_SEC:
+                        await websocket.send_json({
+                            "status": "COOLDOWN",
+                            "proxy_status": proxy_status,
+                            "face_count": analysis.get("face_count", 0),
+                            "message": analysis.get("message", "")
+                        })
+                        continue
+
+                    last_camera_violation_ts[violation_event] = now_ts
+                    details["proxy_status"] = proxy_status
                     details["face_count"] = analysis.get("face_count", 0)
                     details["confidence"] = analysis.get("confidence", 0.0)
                     details["message"] = analysis.get("message")
-                    suggested_sev = analysis.get("suggested_severity", "HARD")
+
+                    # Let record_violation apply policy escalation (e.g. MULTIPLE_FACES -> SOFT first, HARD on repeat)
+                    sev_override = None if violation_event in ("MULTIPLE_FACES", "CAMERA_TAMPER") else analysis.get("suggested_severity", "SOFT")
 
                     result = record_violation(
                         db=db,
@@ -1440,10 +1494,10 @@ async def proctoring_websocket(
                         student_name=student_name,
                         event_type=violation_event,
                         details=details,
-                        severity_override=suggested_sev
+                        severity_override=sev_override
                     )
                     result["proxy_analysis"] = analysis
-                    result["proxy_status"] = analysis.get("proxy_status")
+                    result["proxy_status"] = proxy_status
                     result["face_count"] = analysis.get("face_count", 0)
                     result["message"] = analysis.get("message")
                     await websocket.send_json(result)
@@ -1521,15 +1575,46 @@ def log_manual_violation(req: ViolationCreate, db: Session = Depends(get_db)):
 
 
 @app.post("/proctoring/check-face")
-def check_face_endpoint(req: CheckFaceRequest):
-    """Endpoint for pre-exam face verification and periodic presence check."""
-    from services.proctoring_service import analyze_camera_frame
+def check_face_endpoint(req: CheckFaceRequest, db: Session = Depends(get_db)):
+    """
+    Endpoint for pre-exam face verification, periodic presence check,
+    and strict signup verification (clarity, liveness, and duplicate-face check).
+    """
+    from services.proctoring_service import analyze_camera_frame, check_image_quality, check_duplicate_face
+
+    # Optional strict liveness & clarity check (used during account signup)
+    if req.check_liveness:
+        quality = check_image_quality(req.image, prev_base64=req.prev_image)
+        if not quality.get("ok"):
+            return {
+                "face_detected": False,
+                "face_count": 0 if quality.get("code") == "NO_FACE" else (2 if quality.get("code") == "MULTIPLE_FACES" else 1),
+                "proxy_status": quality.get("code", "UNCLEAR_FACE"),
+                "message": quality.get("reason", "Face image is unclear or non-live."),
+                "confidence": quality.get("confidence", 0.0),
+                "is_violation": True
+            }
+
     result = analyze_camera_frame(req.image)
     face_count = result.get("face_count", 0)
     proxy_status = result.get("proxy_status", "NO_FACE")
     is_violation = result.get("is_violation", False)
     # A candidate face is present if exactly 1 face is visible and not occluded or multiple
     is_face_confirmed = (face_count == 1 and proxy_status in ("VERIFIED_SINGLE_FACE", "LOOKING_AWAY", "VERIFIED_ACTIVE"))
+
+    # Optional duplicate-face check across existing accounts
+    if is_face_confirmed and req.check_duplicate:
+        dup = check_duplicate_face(req.image, db, exclude_email=req.email)
+        if dup.get("duplicate"):
+            return {
+                "face_detected": False,
+                "face_count": 1,
+                "proxy_status": "DUPLICATE_FACE",
+                "message": dup.get("reason", "This face is already registered to another account."),
+                "confidence": result.get("confidence", 0.0),
+                "is_violation": True
+            }
+
     return {
         "face_detected": is_face_confirmed,
         "face_count": face_count,

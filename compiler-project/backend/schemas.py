@@ -41,6 +41,7 @@ class OtpVerifyRequest(BaseModel):
     otp: str
     role: str
     face_image: str | None = None
+    face_prev_image: str | None = None
 
 class OtpResendRequest(BaseModel):
     email: str
@@ -56,6 +57,10 @@ class PasswordResetVerifyRequest(BaseModel):
 
 class CheckFaceRequest(BaseModel):
     image: str
+    prev_image: str | None = None
+    check_liveness: bool = False
+    check_duplicate: bool = False
+    email: str | None = None
 
 class UserResponse(BaseModel):
     id: int

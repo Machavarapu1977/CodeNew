@@ -20,6 +20,7 @@ export default function OtpVerificationPage({ email, name, role, purpose = 'sign
   const [cameraActive, setCameraActive] = useState(false)
   const [cameraError, setCameraError] = useState(null)
   const [capturedFace, setCapturedFace] = useState(null)
+  const [prevCapturedFace, setPrevCapturedFace] = useState(null)
   const [faceVerified, setFaceVerified] = useState(false)
   const [faceChecking, setFaceChecking] = useState(false)
   const [faceStatusMsg, setFaceStatusMsg] = useState(null)
@@ -85,27 +86,40 @@ export default function OtpVerificationPage({ email, name, role, purpose = 'sign
     canvas.width = video.videoWidth
     canvas.height = video.videoHeight
     const ctx = canvas.getContext('2d')
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.85)
 
     setFaceChecking(true)
     setCameraError(null)
     setFaceStatusMsg(null)
     try {
+      // Capture two frames 400ms apart for active liveness verification
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+      const prevDataUrl = canvas.toDataURL('image/jpeg', 0.85)
+      await new Promise(resolve => setTimeout(resolve, 400))
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.85)
+
       const res = await fetch(`${API_BASE}/proctoring/check-face`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ image: dataUrl })
+        body: JSON.stringify({
+          image: dataUrl,
+          prev_image: prevDataUrl,
+          check_liveness: true,
+          check_duplicate: true,
+          email
+        })
       })
       const data = await res.json()
-      if (!res.ok || (!data.face_detected && data.face_count !== 1)) {
+      if (!res.ok || !data.face_detected) {
         setFaceVerified(false)
         setCapturedFace(null)
-        setCameraError(data.message || 'Face verification failed. Ensure exactly one face is clearly visible.')
+        setPrevCapturedFace(null)
+        setCameraError(data.message || 'Face verification failed. Ensure one clear, live face is visible.')
       } else {
         setCapturedFace(dataUrl)
+        setPrevCapturedFace(prevDataUrl)
         setFaceVerified(true)
-        setFaceStatusMsg('Face verified and captured!')
+        setFaceStatusMsg('Live face verified and captured!')
         stopCamera()
       }
     } catch {
@@ -117,6 +131,7 @@ export default function OtpVerificationPage({ email, name, role, purpose = 'sign
 
   const handleRetakeFace = () => {
     setCapturedFace(null)
+    setPrevCapturedFace(null)
     setFaceVerified(false)
     setFaceStatusMsg(null)
     setCameraError(null)
@@ -193,7 +208,7 @@ export default function OtpVerificationPage({ email, name, role, purpose = 'sign
         : '/auth/password-reset/verify'
 
       const body = purpose === 'signup'
-        ? { email, otp: otpString, role, face_image: capturedFace }
+        ? { email, otp: otpString, role, face_image: capturedFace, face_prev_image: prevCapturedFace }
         : { email, otp: otpString, new_password: '' }
 
       const res = await fetch(`${API_BASE}${endpoint}`, {
