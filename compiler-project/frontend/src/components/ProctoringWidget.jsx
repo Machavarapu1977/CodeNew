@@ -23,8 +23,10 @@ export default function ProctoringWidget({
   const [isWidgetCollapsed, setIsWidgetCollapsed] = useState(false);
   const [isViolationModalOpen, setIsViolationModalOpen] = useState(false);
   const [violationsHistory, setViolationsHistory] = useState([]);
-  // Adaptive frame rate: slow down when no violations, speed up after a flag
-  const [frameInterval, setFrameInterval] = useState(2500);
+  // Position offset when dragged (defaults to bottom: 84px, right: 24px above Run/Submit bar)
+  const [dragPos, setDragPos] = useState(null);
+  const dragStateRef = useRef({ dragging: false, moved: false, startX: 0, startY: 0, origLeft: 0, origTop: 0 });
+  const widgetRef = useRef(null);
 
   const wsRef = useRef(null);
   const videoRef = useRef(null);
@@ -107,11 +109,6 @@ export default function ProctoringWidget({
             },
             ...prev
           ]);
-          // Speed up frame capture after a flag for 30 seconds
-          if (data.status === 'HARD_FLAG' || data.status === 'SOFT_WARNING') {
-            setFrameInterval(1200);
-            setTimeout(() => setFrameInterval(2500), 30000);
-          }
         }
 
         // Handle warnings and penalties
@@ -399,6 +396,54 @@ export default function ProctoringWidget({
     }
   };
 
+  // Drag-to-move handlers on widget header (toggles expand/contract on click)
+  const handleHeaderMouseDown = (e) => {
+    if (e.target.closest('button')) return;
+    const rect = widgetRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    dragStateRef.current = {
+      dragging: true,
+      moved: false,
+      startX: e.clientX,
+      startY: e.clientY,
+      origLeft: rect.left,
+      origTop: rect.top
+    };
+
+    const onMouseMove = (moveEvt) => {
+      const ds = dragStateRef.current;
+      if (!ds.dragging) return;
+      const dx = moveEvt.clientX - ds.startX;
+      const dy = moveEvt.clientY - ds.startY;
+      if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+        ds.moved = true;
+      }
+      if (ds.moved) {
+        const w = widgetRef.current?.offsetWidth || 280;
+        const h = widgetRef.current?.offsetHeight || 42;
+        const maxLeft = Math.max(8, window.innerWidth - w - 8);
+        const maxTop = Math.max(8, window.innerHeight - h - 8);
+        setDragPos({
+          left: Math.min(Math.max(8, ds.origLeft + dx), maxLeft),
+          top: Math.min(Math.max(8, ds.origTop + dy), maxTop)
+        });
+      }
+    };
+
+    const onMouseUp = () => {
+      const wasMoved = dragStateRef.current.moved;
+      dragStateRef.current.dragging = false;
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      if (!wasMoved) {
+        setIsWidgetCollapsed(prev => !prev);
+      }
+    };
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+  };
+
   return (
     <>
       {/* ── Real-time Violation Toast Alert ── */}
@@ -418,9 +463,17 @@ export default function ProctoringWidget({
       )}
 
       {/* ── Floating Proctoring PIP Camera Widget ── */}
-      <div className={`proctoring-pip-widget ${isWidgetCollapsed ? 'collapsed' : ''}`}>
-        {/* Widget Header */}
-        <div className="pip-header" onClick={() => setIsWidgetCollapsed(prev => !prev)}>
+      <div
+        ref={widgetRef}
+        className={`proctoring-pip-widget ${isWidgetCollapsed ? 'collapsed' : ''}`}
+        style={dragPos ? { left: `${dragPos.left}px`, top: `${dragPos.top}px`, right: 'auto', bottom: 'auto' } : undefined}
+      >
+        {/* Widget Header (click to expand/contract, drag to reposition) */}
+        <div
+          className="pip-header"
+          onMouseDown={handleHeaderMouseDown}
+          title="Click to expand/contract · Drag to move"
+        >
           <div className="pip-header-left">
             <span className="pip-pulse-dot" />
             <span className="pip-title">AI Proctor</span>
@@ -428,6 +481,7 @@ export default function ProctoringWidget({
           </div>
           <div className="pip-header-right">
             <button
+              type="button"
               className="pip-violations-pill"
               onClick={(e) => {
                 e.stopPropagation();
@@ -435,7 +489,7 @@ export default function ProctoringWidget({
               }}
               title="Click to view violation log"
             >
-              Flags: {hardFlags > 0 ? `🚨 ${hardFlags} Hard` : `⚠️ ${softFlags} Soft`}
+              Flags: {hardFlags > 0 ? `🚨 ${hardFlags}` : `⚠️ ${softFlags}`}
             </button>
             <span className="pip-collapse-icon">
               {isWidgetCollapsed ? '▲' : '▼'}
@@ -443,9 +497,8 @@ export default function ProctoringWidget({
           </div>
         </div>
 
-        {/* Widget Body */}
-        {!isWidgetCollapsed && (
-          <div className="pip-body">
+        {/* Widget Body — kept mounted even when collapsed so camera recording stays active */}
+        <div className="pip-body" aria-hidden={isWidgetCollapsed}>
             <div className="pip-video-wrapper">
               <video
                 ref={(el) => {
@@ -514,7 +567,6 @@ export default function ProctoringWidget({
               </div>
             </div>
           </div>
-        )}
 
         {/* Hidden canvas for frame extraction */}
         <canvas ref={canvasRef} style={{ display: 'none' }} width={320} height={240} />

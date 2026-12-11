@@ -1,9 +1,9 @@
 /* ── Proctoring PIP Camera Widget ────────────────────────────────────────── */
 .proctoring-pip-widget {
   position: fixed;
-  bottom: 24px;
+  bottom: 84px;
   right: 24px;
-  width: 280px;
+  width: 300px;
   background: #0f172a;
   border: 1px solid #334155;
   border-radius: 12px;
@@ -11,11 +11,26 @@
   z-index: 1000;
   overflow: hidden;
   font-family: inherit;
-  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: width 0.22s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s ease;
 }
 
 .proctoring-pip-widget.collapsed {
-  width: 260px;
+  width: auto;
+  min-width: 280px;
+  max-width: 340px;
+}
+
+.proctoring-pip-widget.collapsed .pip-header {
+  border-bottom: none;
+}
+
+.proctoring-pip-widget.collapsed .pip-body {
+  height: 0;
+  padding: 0;
+  margin: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
 }
 
 /* Header */
@@ -23,22 +38,26 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 12px;
+  gap: 8px;
+  padding: 8px 10px;
   background: #1e293b;
   border-bottom: 1px solid #334155;
   cursor: pointer;
   user-select: none;
+  white-space: nowrap;
 }
 
 .pip-header-left {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
 }
 
 .pip-pulse-dot {
   width: 8px;
   height: 8px;
+  flex-shrink: 0;
   background-color: #22c55e;
   border-radius: 50%;
   box-shadow: 0 0 6px #22c55e;
@@ -52,16 +71,18 @@
 }
 
 .pip-title {
-  font-size: 0.78rem;
+  font-size: 0.76rem;
   font-weight: 700;
   color: #f8fafc;
-  letter-spacing: 0.3px;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
 }
 
 .pip-header-right {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
 }
 
 .pip-violations-pill {
@@ -70,9 +91,10 @@
   border: none;
   font-size: 0.68rem;
   font-weight: 600;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 10px;
   cursor: pointer;
+  white-space: nowrap;
   transition: background 0.15s;
 }
 
