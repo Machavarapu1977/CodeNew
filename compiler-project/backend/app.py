@@ -446,12 +446,17 @@ def otp_verify_signup(req: OtpVerifyRequest, db: Session = Depends(get_db)):
         remaining = MAX_ATTEMPTS - record.attempts
         raise HTTPException(status_code=400, detail=f"Incorrect code. {remaining} attempt(s) remaining.")
 
-    # Verify reference face image if provided (required during UI signup)
-    if req.face_image:
+    # Parse pending signup payload so we know the account role
+    pending = _json.loads(record.pending_data)
+    role_name = pending.get("role", req.role)
+    face_image_to_store = req.face_image if role_name != "Instructor" else None
+
+    # Verify reference face image for Student signup only (Instructors skip facial verification)
+    if role_name != "Instructor" and face_image_to_store:
         from services.proctoring_service import analyze_camera_frame, check_image_quality, check_duplicate_face
 
         # 1. Image quality & liveness gate (blur, brightness, glare, color, face size, temporal diff)
-        quality = check_image_quality(req.face_image, prev_base64=req.face_prev_image)
+        quality = check_image_quality(face_image_to_store, prev_base64=req.face_prev_image)
         if not quality.get("ok"):
             raise HTTPException(
                 status_code=400,
@@ -459,7 +464,7 @@ def otp_verify_signup(req: OtpVerifyRequest, db: Session = Depends(get_db)):
             )
 
         # 2. Face detection (single face, not occluded)
-        face_res = analyze_camera_frame(req.face_image)
+        face_res = analyze_camera_frame(face_image_to_store)
         if face_res.get("face_count", 0) != 1 or face_res.get("proxy_status") in ("CAMERA_OCCLUDED", "NO_FACE", "MULTIPLE_FACES"):
             raise HTTPException(
                 status_code=400,
@@ -467,23 +472,20 @@ def otp_verify_signup(req: OtpVerifyRequest, db: Session = Depends(get_db)):
             )
 
         # 3. Duplicate face check — ensure each face is registered to at most one account
-        dup_result = check_duplicate_face(req.face_image, db, exclude_email=email)
+        dup_result = check_duplicate_face(face_image_to_store, db, exclude_email=email)
         if dup_result.get("duplicate"):
             raise HTTPException(
                 status_code=400,
                 detail=f"This face is already registered to another account ({dup_result.get('matched_email', 'unknown')}). Each person may only register once."
             )
 
-    # OTP is valid — create user
-    pending = _json.loads(record.pending_data)
-
     # Guard: account may have been created between send and verify
     existing = db.query(User).filter(User.email == email).first()
     if existing:
         if not existing.email_verified:
             existing.email_verified = True
-        if req.face_image:
-            existing.reference_face_image = req.face_image
+        if face_image_to_store:
+            existing.reference_face_image = face_image_to_store
         db.commit()
         db.refresh(existing)
         record.is_used = True
@@ -496,14 +498,13 @@ def otp_verify_signup(req: OtpVerifyRequest, db: Session = Depends(get_db)):
             hashed_password=pending["hashed_password"],
             role_id=pending["role_id"],
             email_verified=True,
-            reference_face_image=req.face_image,
+            reference_face_image=face_image_to_store,
         )
         db.add(new_user)
         record.is_used = True
         db.commit()
         db.refresh(new_user)
 
-    role_name = pending["role"]
     token = create_access_token(
         {"sub": new_user.email, "role": role_name},
         expires_delta=timedelta(hours=24)
@@ -1554,8 +1555,8 @@ async def proctoring_websocket(
                     details["confidence"] = analysis.get("confidence", 0.0)
                     details["message"] = analysis.get("message")
 
-                    # Let record_violation apply policy escalation (e.g. MULTIPLE_FACES -> SOFT first, HARD on repeat)
-                    sev_override = None if violation_event in ("MULTIPLE_FACES", "CAMERA_TAMPER", "NO_FACE", "LOOKING_AWAY") else analysis.get("suggested_severity", "SOFT")
+                    # Let record_violation apply policy escalation (e.g. MULTIPLE_FACES/MOBILE_DETECTED -> SOFT first, HARD on repeat)
+                    sev_override = None if violation_event in ("MULTIPLE_FACES", "MOBILE_DETECTED", "CAMERA_TAMPER", "NO_FACE", "LOOKING_AWAY") else analysis.get("suggested_severity", "SOFT")
 
                     result = record_violation(
                         db=db,

@@ -15,8 +15,8 @@ export default function OtpVerificationPage({ email, name, role, purpose = 'sign
   const [resendCooldown, setResendCooldown] = useState(RESEND_COOLDOWN)
   const inputRefs = useRef([])
 
-  // Face verification state (required for signup)
-  const requiresFaceCapture = purpose === 'signup'
+  // Face verification state (required for Student signup only)
+  const requiresFaceCapture = purpose === 'signup' && role !== 'Instructor'
   const [cameraActive, setCameraActive] = useState(false)
   const [cameraError, setCameraError] = useState(null)
   const [capturedFace, setCapturedFace] = useState(null)
@@ -208,7 +208,13 @@ export default function OtpVerificationPage({ email, name, role, purpose = 'sign
         : '/auth/password-reset/verify'
 
       const body = purpose === 'signup'
-        ? { email, otp: otpString, role, face_image: capturedFace, face_prev_image: prevCapturedFace }
+        ? {
+            email,
+            otp: otpString,
+            role,
+            face_image: requiresFaceCapture ? capturedFace : null,
+            face_prev_image: requiresFaceCapture ? prevCapturedFace : null,
+          }
         : { email, otp: otpString, new_password: '' }
 
       const res = await fetch(`${API_BASE}${endpoint}`, {
@@ -278,7 +284,7 @@ export default function OtpVerificationPage({ email, name, role, purpose = 'sign
           </svg>
         </div>
 
-        <h1 className="otp-title">Verify Email & Face</h1>
+        <h1 className="otp-title">{requiresFaceCapture ? 'Verify Email & Face' : 'Verify Your Email'}</h1>
         <p className="otp-subtitle">
           We sent a 6-digit code to <strong>{email}</strong>
         </p>

@@ -19,6 +19,7 @@ from models import Violation, User, TestFaceRecord
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 YUNET_MODEL_PATH = os.path.join(BACKEND_DIR, "face_detection_yunet_2023mar.onnx")
 SFACE_MODEL_PATH = os.path.join(BACKEND_DIR, "face_recognition_sface_2021dec.onnx")
+YOLOX_MODEL_PATH = os.path.join(BACKEND_DIR, "yolox_s.onnx")
 
 # Customizable Policy Thresholds
 MAX_SOFT_FLAGS_BEFORE_HARD = 3
@@ -38,12 +39,18 @@ BLUR_LAPLACIAN_THRESHOLD = 45.0     # whole-frame sharpness floor
 FACE_BLUR_THRESHOLD = 55.0          # face-ROI sharpness floor
 SFACE_COSINE_THRESHOLD = 0.363      # SFace cosine similarity for duplicate-face rejection
 IDENTITY_MATCH_THRESHOLD = 0.32     # SFace cosine similarity for registered user verification
+COCO_CELL_PHONE_CLASS_ID = 67       # COCO class index for cell phone in YOLOX
+MOBILE_PHONE_CONF_THRESHOLD = 0.20  # confidence threshold for held/visible mobile phone
 
 # Cache singleton instances + locks for thread-safe OpenCV calls
 _face_detector = None
 _face_recognizer = None
+_object_detector = None
+_yolox_grids = None
+_yolox_strides = None
 _detector_lock = threading.Lock()
 _recognizer_lock = threading.Lock()
+_object_detector_lock = threading.Lock()
 
 
 def get_face_detector():
@@ -77,6 +84,63 @@ def get_face_recognizer():
                 print(f"[Proctoring] Failed to initialize SFace recognizer: {e}")
                 _face_recognizer = None
     return _face_recognizer
+
+
+def get_object_detector():
+    """Lazily load and cache YOLOX-s ONNX model + precomputed anchor grids for device detection."""
+    global _object_detector, _yolox_grids, _yolox_strides
+    if _object_detector is None and os.path.exists(YOLOX_MODEL_PATH):
+        try:
+            _object_detector = cv2.dnn.readNetFromONNX(YOLOX_MODEL_PATH)
+            inp_size = 640
+            grids, strides_arr = [], []
+            for stride in (8, 16, 32):
+                gs = inp_size // stride
+                yv, xv = np.meshgrid(np.arange(gs), np.arange(gs), indexing="ij")
+                g = np.stack((xv, yv), 2).reshape(1, -1, 2)
+                grids.append(g)
+                strides_arr.append(np.full((1, g.shape[1], 1), stride))
+            _yolox_grids = np.concatenate(grids, 1)[0].astype(np.float32)
+            _yolox_strides = np.concatenate(strides_arr, 1)[0].astype(np.float32)
+        except Exception as e:
+            print(f"[Proctoring] Failed to initialize YOLOX object detector: {e}")
+            _object_detector = None
+    return _object_detector
+
+
+def detect_mobile_phone(frame) -> dict:
+    """
+    Detect unauthorized mobile phone usage in a camera frame using YOLOX-s (COCO class 67).
+    Returns {"detected": bool, "confidence": float}.
+    """
+    net = get_object_detector()
+    if net is None or frame is None or frame.size == 0:
+        return {"detected": False, "confidence": 0.0}
+
+    try:
+        inp_size = 640
+        h, w = frame.shape[:2]
+        scale = min(inp_size / float(h), inp_size / float(w))
+        nw, nh = max(1, int(w * scale)), max(1, int(h * scale))
+        padded = np.full((inp_size, inp_size, 3), 114, dtype=np.uint8)
+        padded[:nh, :nw] = cv2.resize(frame, (nw, nh))
+        blob = padded.transpose(2, 0, 1)[None].astype(np.float32)
+
+        with _object_detector_lock:
+            net.setInput(blob)
+            out = net.forward()[0]
+
+        obj_scores = out[:, 4]
+        phone_scores = obj_scores * out[:, 5 + COCO_CELL_PHONE_CLASS_ID]
+        max_conf = float(np.max(phone_scores))
+
+        return {
+            "detected": max_conf >= MOBILE_PHONE_CONF_THRESHOLD,
+            "confidence": round(max_conf, 3),
+        }
+    except Exception as e:
+        print(f"[Proctoring] Mobile phone detection error: {e}")
+        return {"detected": False, "confidence": 0.0}
 
 
 def _resize_keep_aspect(frame, max_dim: int = 320):
@@ -631,8 +695,23 @@ def analyze_camera_frame(base64_image_data: str) -> dict:
 
         # 3. Post-detection quality & overlap filter
         faces = _filter_faces(raw_faces, rw, rh)
+        num_faces = len(faces) if faces is not None else 0
 
-        if faces is None or len(faces) == 0:
+        # 4. Unauthorized mobile phone detection (runs even when 1 face is verified)
+        phone_res = detect_mobile_phone(frame)
+        if phone_res.get("detected"):
+            return {
+                "proxy_status": "MOBILE_DETECTED",
+                "face_count": num_faces,
+                "confidence": phone_res.get("confidence", 0.0),
+                "device_detected": "cell phone",
+                "message": "Mobile phone detected in camera view! Unauthorized mobile device usage is prohibited.",
+                "is_violation": True,
+                "event_type": "MOBILE_DETECTED",
+                "suggested_severity": "SOFT"
+            }
+
+        if faces is None or num_faces == 0:
             return {
                 "proxy_status": "NO_FACE",
                 "face_count": 0,
@@ -643,7 +722,6 @@ def analyze_camera_frame(base64_image_data: str) -> dict:
                 "suggested_severity": "SOFT"
             }
 
-        num_faces = len(faces)
         best_conf = float(faces[0][-1])
 
         if num_faces > 1:
@@ -732,6 +810,9 @@ def record_violation(
         elif event_type == "MULTIPLE_FACES":
             # First warning is SOFT so transient detections never auto-terminate;
             # repeated confirmed detections escalate to HARD
+            severity = "HARD" if prior_same_event_count >= 1 else "SOFT"
+        elif event_type == "MOBILE_DETECTED":
+            # First detection raises immediate warning; repeated use escalates to HARD
             severity = "HARD" if prior_same_event_count >= 1 else "SOFT"
         elif event_type == "CAMERA_TAMPER":
             severity = "HARD" if prior_same_event_count >= 1 else "SOFT"
