@@ -288,7 +288,7 @@ export default function ProctoringWidget({
     for (let attempt = 1; attempt <= retries; attempt++) {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: 320, height: 240, facingMode: 'user' },
+          video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
           audio: false
         });
         streamRef.current = stream;
@@ -359,11 +359,17 @@ export default function ProctoringWidget({
       if (!videoRef.current || !canvasRef.current || videoRef.current.readyState < 2) return;
 
       const canvas = canvasRef.current;
+      const vw = videoRef.current.videoWidth || 640;
+      const vh = videoRef.current.videoHeight || 480;
+      const targetW = Math.min(640, vw);
+      const targetH = Math.round(targetW * (vh / vw)) || 480;
+      if (canvas.width !== targetW) canvas.width = targetW;
+      if (canvas.height !== targetH) canvas.height = targetH;
       const ctx = canvas.getContext('2d');
-      ctx.drawImage(videoRef.current, 0, 0, 320, 240);
+      ctx.drawImage(videoRef.current, 0, 0, targetW, targetH);
 
-      // Extract low-overhead JPEG base64
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.70);
+      // Extract JPEG base64 with sufficient detail for face & mobile detection
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
       sendTelemetry('CAMERA_FRAME', {
         timestamp: Date.now()
       }, dataUrl);
@@ -380,7 +386,9 @@ export default function ProctoringWidget({
       case 'VERIFIED_SINGLE_FACE':
         return <span className="proctor-badge badge-green">🟢 Face Verified (1)</span>;
       case 'MULTIPLE_FACES':
-        return <span className="proctor-badge badge-red">🚨 Multiple Faces Detected!</span>;
+        return <span className="proctor-badge badge-red">🚨 Multiple Faces!</span>;
+      case 'MOBILE_DETECTED':
+        return <span className="proctor-badge badge-red">📱 Mobile Detected!</span>;
       case 'NO_FACE':
         return <span className="proctor-badge badge-yellow">⚠️ No Face in View</span>;
       case 'LOOKING_AWAY':
@@ -569,7 +577,7 @@ export default function ProctoringWidget({
           </div>
 
         {/* Hidden canvas for frame extraction */}
-        <canvas ref={canvasRef} style={{ display: 'none' }} width={320} height={240} />
+        <canvas ref={canvasRef} style={{ display: 'none' }} width={640} height={480} />
       </div>
 
       {/* ── Violations Log Modal ── */}
