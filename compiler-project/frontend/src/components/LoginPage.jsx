@@ -137,7 +137,7 @@ export default function LoginPage({ onLoginSuccess }) {
       <div className="login-card">
         {/* Header */}
         <div className="login-header">
-          <h1>Welcome to MockTest AI</h1>
+          <h1>Welcome to CodeNew</h1>
           <p>Sign in or register to access the AI-powered testing and compiler platform</p>
         </div>
 
