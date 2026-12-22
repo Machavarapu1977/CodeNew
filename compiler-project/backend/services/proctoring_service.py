@@ -638,7 +638,7 @@ def get_test_face_records(db: Session, test_id: int) -> list[dict]:
     ]
 
 
-def analyze_camera_frame(base64_image_data: str) -> dict:
+def analyze_camera_frame(base64_image_data: str, check_devices: bool = False) -> dict:
     """
     Decodes a base64 camera frame and evaluates for proxy candidates:
     - Camera occlusion / black frame
@@ -697,19 +697,20 @@ def analyze_camera_frame(base64_image_data: str) -> dict:
         faces = _filter_faces(raw_faces, rw, rh)
         num_faces = len(faces) if faces is not None else 0
 
-        # 4. Unauthorized mobile phone detection (runs even when 1 face is verified)
-        phone_res = detect_mobile_phone(frame)
-        if phone_res.get("detected"):
-            return {
-                "proxy_status": "MOBILE_DETECTED",
-                "face_count": num_faces,
-                "confidence": phone_res.get("confidence", 0.0),
-                "device_detected": "cell phone",
-                "message": "Mobile phone detected in camera view! Unauthorized mobile device usage is prohibited.",
-                "is_violation": True,
-                "event_type": "MOBILE_DETECTED",
-                "suggested_severity": "SOFT"
-            }
+        # 4. Unauthorized mobile phone detection (only during active coding test proctoring)
+        if check_devices:
+            phone_res = detect_mobile_phone(frame)
+            if phone_res.get("detected"):
+                return {
+                    "proxy_status": "MOBILE_DETECTED",
+                    "face_count": num_faces,
+                    "confidence": phone_res.get("confidence", 0.0),
+                    "device_detected": "cell phone",
+                    "message": "Mobile phone detected in camera view! Unauthorized mobile device usage is prohibited.",
+                    "is_violation": True,
+                    "event_type": "MOBILE_DETECTED",
+                    "suggested_severity": "SOFT"
+                }
 
         if faces is None or num_faces == 0:
             return {
