@@ -399,9 +399,16 @@ def otp_send_signup(req: OtpSendRequest, db: Session = Depends(get_db)):
     db.add(record)
     db.commit()
 
-    send_signup_otp(email, name, otp)
+    sent = send_signup_otp(email, name, otp)
 
-    return {"detail": f"Verification code sent to {email}. It expires in 5 minutes."}
+    return {
+        "detail": (
+            f"Verification code sent to {email}. It expires in 5 minutes."
+            if sent
+            else f"SMTP delivery failed; verification code printed to backend terminal for {email}."
+        ),
+        "email_sent": sent,
+    }
 
 
 @app.post("/auth/otp/verify-signup", response_model=TokenResponse)
@@ -969,6 +976,19 @@ def create_question(req: QuestionCreateRequest, db: Session = Depends(get_db)):
     return new_q
 
 
+@app.delete("/questions/{question_id}")
+def delete_question(question_id: int, db: Session = Depends(get_db)):
+    """Delete a question (and its test-question associations / test cases) from the question bank."""
+    q = db.query(Question).filter(Question.id == question_id).first()
+    if not q:
+        raise HTTPException(status_code=404, detail="Question not found")
+    from models import test_questions
+    db.execute(test_questions.delete().where(test_questions.c.question_id == question_id))
+    db.delete(q)
+    db.commit()
+    return {"detail": "Question deleted successfully", "id": question_id}
+
+
 # ── PINECONE VECTOR SEARCH & SYNC ENDPOINTS ────────────────────────────────
 @app.post("/questions/vector-search")
 def vector_search_questions(req: VectorSearchRequest, db: Session = Depends(get_db)):
@@ -1454,10 +1474,10 @@ async def proctoring_websocket(
             student_email = data.get("student_email")
             details = data.get("details", {}) or {}
 
-            # Handle Camera Frame Analysis
+            # Handle Camera Frame Analysis (include mobile device detection during active coding test)
             if event_type == "CAMERA_FRAME":
                 image_b64 = data.get("image", "")
-                analysis = analyze_camera_frame(image_b64)
+                analysis = analyze_camera_frame(image_b64, check_devices=True)
                 proxy_status = analysis.get("proxy_status", "NO_FACE")
 
                 if proxy_status == "MULTIPLE_FACES":
