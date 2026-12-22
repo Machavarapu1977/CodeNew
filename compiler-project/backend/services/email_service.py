@@ -77,10 +77,15 @@ def _send_smtp(to_email: str, subject: str, html_body: str) -> bool:
         _print_dev_otp(to_email, subject, html_body)
         return False
 
+    import re
+    plain_text = re.sub(r"<[^>]+>", " ", html_body)
+    plain_text = re.sub(r"\s+", " ", plain_text).strip()
+
     msg = MIMEMultipart("alternative")
     msg["Subject"] = subject
     msg["From"] = email_from
     msg["To"] = to_email
+    msg.attach(MIMEText(plain_text, "plain"))
     msg.attach(MIMEText(html_body, "html"))
 
     try:
