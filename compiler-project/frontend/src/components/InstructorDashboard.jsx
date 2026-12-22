@@ -488,13 +488,85 @@ export default function InstructorDashboard({ user, onLogout }) {
     if (!name) return 'I';
     const parts = name.trim().split(/\s+/);
     if (parts.length === 1) return parts[0][0].toUpperCase();
-    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+    const [deleteTarget, setDeleteTarget] = useState(null);
+  const [isDeletingQuestion, setIsDeletingQuestion] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+
+  // Open centered confirmation modal for deleting a question
+  const handleDeleteQuestion = (e, questionId, questionTitle) => {
+    e.stopPropagation();
+    setDeleteError('');
+    setDeleteTarget({ id: questionId, title: questionTitle });
+  };
+
+  // Confirm and execute deletion
+  const handleConfirmDeleteQuestion = async () => {
+    if (!deleteTarget) return;
+    setIsDeletingQuestion(true);
+    setDeleteError('');
+    try {
+      const res = await fetch(`${API_BASE}/questions/${deleteTarget.id}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Failed to delete question.');
+      }
+      setQuestionsList(prev => prev.filter(q => q.id !== deleteTarget.id));
+      if (selectedQuestion && selectedQuestion.id === deleteTarget.id) {
+        setSelectedQuestion(null);
+      }
+      setDeleteTarget(null);
+    } catch (err) {
+      setDeleteError(err.message || 'Could not delete question.');
+    } finally {
+      setIsDeletingQuestion(false);
+    }
+  };
+
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
   };
 
   const avatarInitials = getAvatarInitials(user?.name);
 
 
   const currentHeader = tabHeaders[activeNav] || { title: activeNav, sub: '' };
+
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [isDeletingQuestion, setIsDeletingQuestion] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+
+  // Open centered confirmation modal for deleting a question
+  const handleDeleteQuestion = (e, questionId, questionTitle) => {
+    e.stopPropagation();
+    setDeleteError('');
+    setDeleteTarget({ id: questionId, title: questionTitle });
+  };
+
+  // Confirm and execute deletion
+  const handleConfirmDeleteQuestion = async () => {
+    if (!deleteTarget) return;
+    setIsDeletingQuestion(true);
+    setDeleteError('');
+    try {
+      const res = await fetch(`${API_BASE}/questions/${deleteTarget.id}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Failed to delete question.');
+      }
+      setQuestionsList(prev => prev.filter(q => q.id !== deleteTarget.id));
+      if (selectedQuestion && selectedQuestion.id === deleteTarget.id) {
+        setSelectedQuestion(null);
+      }
+      setDeleteTarget(null);
+    } catch (err) {
+      setDeleteError(err.message || 'Could not delete question.');
+    } finally {
+      setIsDeletingQuestion(false);
+    }
+  };
 
   return (
     <div className="id-shell">
@@ -614,7 +686,17 @@ export default function InstructorDashboard({ user, onLogout }) {
                             ) : null}
                           </div>
                         </div>
-                        <button className="id-view-q-btn">View Question →</button>
+                        <div className="id-q-actions">
+                          <button className="id-view-q-btn">View Question →</button>
+                          <button
+                            type="button"
+                            className="id-delete-q-btn"
+                            onClick={(e) => handleDeleteQuestion(e, q.id, q.title)}
+                            title="Delete question"
+                          >
+                            Delete
+                          </button>
+                        </div>
                       </li>
                     ))}
                   </ul>
@@ -725,7 +807,43 @@ export default function InstructorDashboard({ user, onLogout }) {
 
                         {msg.questions.map((q, idx) => {
                           const isInBank = questionsList.some(item => item.title === q.title);
-                          return (
+                          const [deleteTarget, setDeleteTarget] = useState(null);
+  const [isDeletingQuestion, setIsDeletingQuestion] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+
+  // Open centered confirmation modal for deleting a question
+  const handleDeleteQuestion = (e, questionId, questionTitle) => {
+    e.stopPropagation();
+    setDeleteError('');
+    setDeleteTarget({ id: questionId, title: questionTitle });
+  };
+
+  // Confirm and execute deletion
+  const handleConfirmDeleteQuestion = async () => {
+    if (!deleteTarget) return;
+    setIsDeletingQuestion(true);
+    setDeleteError('');
+    try {
+      const res = await fetch(`${API_BASE}/questions/${deleteTarget.id}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Failed to delete question.');
+      }
+      setQuestionsList(prev => prev.filter(q => q.id !== deleteTarget.id));
+      if (selectedQuestion && selectedQuestion.id === deleteTarget.id) {
+        setSelectedQuestion(null);
+      }
+      setDeleteTarget(null);
+    } catch (err) {
+      setDeleteError(err.message || 'Could not delete question.');
+    } finally {
+      setIsDeletingQuestion(false);
+    }
+  };
+
+  return (
                             <div key={q.id || idx} className="id-chat-q-card">
                               <div className="id-chat-q-header">
                                 <div>
@@ -933,14 +1051,6 @@ export default function InstructorDashboard({ user, onLogout }) {
                         <button type="submit" className="id-chat-send-btn" disabled={isBotThinking}>
                           {isBotThinking ? 'Generating...' : '⚡ Generate Sequence'}
                         </button>
-                        <button
-                          type="button"
-                          className="id-chat-collapse-btn"
-                          onClick={() => setIsBottomBarCollapsed(true)}
-                          title="Collapse bottom bar to view questions"
-                        >
-                          ▼ Collapse
-                        </button>
                       </div>
                     </form>
                   </div>
@@ -957,16 +1067,6 @@ export default function InstructorDashboard({ user, onLogout }) {
                       Topic: <strong>{chatInputTopic || 'Dynamic Programming'}</strong> • Difficulty: <strong>{chatInputDifficulty}</strong> • Count: <strong>{chatInputCount}</strong>
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    className="id-chat-expand-btn"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setIsBottomBarCollapsed(false);
-                    }}
-                  >
-                    ▲ Show Controls
-                  </button>
                 </div>
               )}
             </div>
@@ -1136,6 +1236,66 @@ export default function InstructorDashboard({ user, onLogout }) {
           </div>
         </div>
       )}
+      {/* ── Centered Delete Question Confirmation Modal ── */}
+      {deleteTarget && (
+        <div
+          className="id-modal-overlay"
+          onClick={() => !isDeletingQuestion && setDeleteTarget(null)}
+        >
+          <div
+            className="id-modal-card id-delete-modal-card"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="id-modal-header">
+              <div className="id-modal-title-group">
+                <div className="id-delete-modal-icon">🗑️</div>
+                <div>
+                  <h3 className="id-modal-heading">Delete Question</h3>
+                  <p className="id-modal-subheading">
+                    This action will permanently remove the question from the Question Bank.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="id-modal-close"
+                onClick={() => setDeleteTarget(null)}
+                disabled={isDeletingQuestion}
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="id-delete-modal-body">
+              <p>
+                Are you sure you want to delete{' '}
+                <strong>“{deleteTarget.title}”</strong>?
+              </p>
+              {deleteError && <div className="id-delete-modal-error">⚠️ {deleteError}</div>}
+            </div>
+
+            <div className="id-modal-actions">
+              <button
+                type="button"
+                className="id-modal-cancel-btn"
+                onClick={() => setDeleteTarget(null)}
+                disabled={isDeletingQuestion}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="id-delete-confirm-btn"
+                onClick={handleConfirmDeleteQuestion}
+                disabled={isDeletingQuestion}
+              >
+                {isDeletingQuestion ? 'Deleting…' : 'Delete Question'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
     </div>
   );
 }
