@@ -38,7 +38,7 @@ def _get_smtp_config():
     port = int(os.getenv("SMTP_PORT", "587").strip())
     user = os.getenv("SMTP_USER", "").strip().strip('"').strip("'")
     passwd = os.getenv("SMTP_PASS", "").strip().strip('"').strip("'").replace(" ", "")
-    email_from = os.getenv("EMAIL_FROM", f"MockTest AI <{user}>").strip().strip('"').strip("'")
+    email_from = os.getenv("EMAIL_FROM", f"CodeNew <{user}>").strip().strip('"').strip("'")
     is_configured = bool(
         host
         and user not in _PLACEHOLDER_VALUES
@@ -119,14 +119,14 @@ def _print_dev_otp(to_email: str, subject: str, html_body: str) -> None:
 
 
 def send_signup_otp(to_email: str, name: str, otp: str) -> bool:
-    subject = "Your MockTest AI Verification Code"
+    subject = "Your CodeNew Verification Code"
     html_body = f"""
     <div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:32px;
                 border:1px solid #e2e8f0;border-radius:12px;background:#ffffff;">
         <h2 style="color:#1a202c;margin-bottom:4px;">Email Verification</h2>
         <p style="color:#4a5568;margin-top:0;">Hi {name or 'there'},</p>
         <p style="color:#4a5568;">
-            Use the code below to verify your email address and activate your MockTest AI account.
+            Use the code below to verify your email address and activate your CodeNew account.
         </p>
         <div style="background:#f7fafc;border:2px dashed #cbd5e0;border-radius:8px;
                     padding:24px;text-align:center;margin:24px 0;">
@@ -138,20 +138,20 @@ def send_signup_otp(to_email: str, name: str, otp: str) -> bool:
             If you did not request this, you can safely ignore this email.
         </p>
         <hr style="border:none;border-top:1px solid #e2e8f0;margin:24px 0;">
-        <p style="color:#a0aec0;font-size:11px;text-align:center;">MockTest AI — Secure Examination Platform</p>
+        <p style="color:#a0aec0;font-size:11px;text-align:center;">CodeNew — Secure Examination Platform</p>
     </div>
     """
     return _send_smtp(to_email, subject, html_body)
 
 
 def send_reset_otp(to_email: str, otp: str) -> bool:
-    subject = "MockTest AI — Password Reset Code"
+    subject = "CodeNew — Password Reset Code"
     html_body = f"""
     <div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:32px;
                 border:1px solid #e2e8f0;border-radius:12px;background:#ffffff;">
         <h2 style="color:#1a202c;margin-bottom:4px;">Password Reset</h2>
         <p style="color:#4a5568;">
-            You requested a password reset for your MockTest AI account.
+            You requested a password reset for your CodeNew account.
             Enter the code below to proceed.
         </p>
         <div style="background:#fff5f5;border:2px dashed #feb2b2;border-radius:8px;
@@ -164,7 +164,7 @@ def send_reset_otp(to_email: str, otp: str) -> bool:
             If you did not request a reset, please secure your account immediately.
         </p>
         <hr style="border:none;border-top:1px solid #e2e8f0;margin:24px 0;">
-        <p style="color:#a0aec0;font-size:11px;text-align:center;">MockTest AI — Secure Examination Platform</p>
+        <p style="color:#a0aec0;font-size:11px;text-align:center;">CodeNew — Secure Examination Platform</p>
     </div>
     """
     return _send_smtp(to_email, subject, html_body)
