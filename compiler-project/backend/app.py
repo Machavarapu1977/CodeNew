@@ -352,9 +352,15 @@ def otp_send_signup(req: OtpSendRequest, db: Session = Depends(get_db)):
     if len(req.password) < 6:
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters.")
 
-    # Email already registered and verified
+    # Email already registered (enforce one unique role per email)
     existing = db.query(User).filter(User.email == email).first()
     if existing and existing.email_verified:
+        existing_role = existing.role.name if existing.role else "user"
+        if existing_role != req.role:
+            raise HTTPException(
+                status_code=400,
+                detail=f"This email is already registered as {existing_role}. Each email can only belong to one role."
+            )
         raise HTTPException(status_code=400, detail="An account with this email already exists.")
 
     role_obj = db.query(Role).filter(Role.name == req.role).first()
@@ -690,12 +696,16 @@ def login(req: LoginRequest, db: Session = Depends(get_db)):
             detail="Email not verified. Please complete OTP verification first."
         )
 
-    # Match or update role to the requested role
+    # Strict RBAC: enforce that the user can only log in with their registered role
     role_obj = db.query(Role).filter(Role.name == req.role).first()
-    if role_obj and user.role_id != role_obj.id:
-        user.role_id = role_obj.id
-        db.commit()
-        db.refresh(user)
+    if not role_obj:
+        raise HTTPException(status_code=400, detail=f"Invalid role: {req.role}")
+    if user.role_id != role_obj.id:
+        registered_role = user.role.name if user.role else "another role"
+        raise HTTPException(
+            status_code=403,
+            detail=f"This email is registered as {registered_role}. You cannot sign in as {req.role}."
+        )
 
     # Password check
     if user.hashed_password:
