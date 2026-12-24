@@ -1065,9 +1065,15 @@ function App() {
         />
         {isStudentTestModalOpen && (
           <div className="id-modal-overlay" onClick={() => setIsStudentTestModalOpen(false)}>
-            <div className="id-modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '520px' }}>
+            <div className="id-modal-card id-modal-card--wide" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '580px' }}>
               <div className="id-modal-header">
-                <h3>⚡ Auto-Generate Mock Test</h3>
+                <div className="id-modal-title-group">
+                  <div className="id-tmpl-icon">⚡</div>
+                  <div>
+                    <h3 className="id-modal-heading">Auto-Generate Mock Test</h3>
+                    <p className="id-modal-subheading">Pick presets or customize your assessment</p>
+                  </div>
+                </div>
                 <button className="id-modal-close" onClick={() => setIsStudentTestModalOpen(false)}>×</button>
               </div>
               <form
@@ -1086,14 +1092,36 @@ function App() {
                   <input
                     type="text"
                     className="id-form-input"
-                    placeholder="e.g., Practice Assessment"
+                    placeholder="e.g., Practice Assessment (optional)"
                     value={newTestTitle}
                     onChange={(e) => setNewTestTitle(e.target.value)}
                   />
                 </div>
-                <div className="id-form-row">
-                  <div className="id-form-group flex-1">
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px' }}>
+                  <div className="id-form-group">
                     <label className="id-form-label">Duration (mins)</label>
+                    <div style={{ display: 'flex', gap: '6px', marginBottom: '6px', flexWrap: 'wrap' }}>
+                      {[30, 45, 60, 90].map((mins) => (
+                        <button
+                          key={mins}
+                          type="button"
+                          onClick={() => setNewTestDuration(mins)}
+                          style={{
+                            padding: '4px 10px',
+                            borderRadius: '999px',
+                            fontSize: '0.78rem',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            border: Number(newTestDuration) === mins ? '1px solid #4f46e5' : '1px solid #cbd5e1',
+                            background: Number(newTestDuration) === mins ? '#eef2ff' : '#f8fafc',
+                            color: Number(newTestDuration) === mins ? '#4338ca' : '#475569'
+                          }}
+                        >
+                          {mins}m
+                        </button>
+                      ))}
+                    </div>
                     <input
                       type="number"
                       className="id-form-input"
@@ -1103,8 +1131,30 @@ function App() {
                       max={180}
                     />
                   </div>
-                  <div className="id-form-group flex-1">
+
+                  <div className="id-form-group">
                     <label className="id-form-label">Questions</label>
+                    <div style={{ display: 'flex', gap: '6px', marginBottom: '6px', flexWrap: 'wrap' }}>
+                      {[2, 3, 5, 8].map((cnt) => (
+                        <button
+                          key={cnt}
+                          type="button"
+                          onClick={() => setAutoGenNumQuestions(cnt)}
+                          style={{
+                            padding: '4px 10px',
+                            borderRadius: '999px',
+                            fontSize: '0.78rem',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            border: Number(autoGenNumQuestions) === cnt ? '1px solid #4f46e5' : '1px solid #cbd5e1',
+                            background: Number(autoGenNumQuestions) === cnt ? '#eef2ff' : '#f8fafc',
+                            color: Number(autoGenNumQuestions) === cnt ? '#4338ca' : '#475569'
+                          }}
+                        >
+                          {cnt} Qs
+                        </button>
+                      ))}
+                    </div>
                     <input
                       type="number"
                       className="id-form-input"
@@ -1115,8 +1165,9 @@ function App() {
                     />
                   </div>
                 </div>
-                <div className="id-form-row">
-                  <div className="id-form-group flex-1">
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px' }}>
+                  <div className="id-form-group">
                     <label className="id-form-label">Topic</label>
                     <select
                       className="id-form-select"
@@ -1135,18 +1186,35 @@ function App() {
                       <option value="General">General</option>
                     </select>
                   </div>
-                  <div className="id-form-group flex-1">
+
+                  <div className="id-form-group">
                     <label className="id-form-label">Difficulty</label>
-                    <select
-                      className="id-form-select"
-                      value={autoGenDifficulty}
-                      onChange={(e) => setAutoGenDifficulty(e.target.value)}
-                    >
-                      <option value="All">Balanced (All)</option>
-                      <option value="Easy">Easy Only</option>
-                      <option value="Medium">Medium Only</option>
-                      <option value="Hard">Hard Only</option>
-                    </select>
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                      {[
+                        { val: 'All', label: 'Balanced' },
+                        { val: 'Easy', label: 'Easy' },
+                        { val: 'Medium', label: 'Medium' },
+                        { val: 'Hard', label: 'Hard' }
+                      ].map((opt) => (
+                        <button
+                          key={opt.val}
+                          type="button"
+                          onClick={() => setAutoGenDifficulty(opt.val)}
+                          style={{
+                            padding: '7px 11px',
+                            borderRadius: '8px',
+                            fontSize: '0.8rem',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            border: autoGenDifficulty === opt.val ? '1px solid #4f46e5' : '1px solid #cbd5e1',
+                            background: autoGenDifficulty === opt.val ? '#eef2ff' : '#f8fafc',
+                            color: autoGenDifficulty === opt.val ? '#4338ca' : '#475569'
+                          }}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
                 {autoGenError && (
