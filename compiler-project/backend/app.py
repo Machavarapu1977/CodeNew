@@ -1398,7 +1398,7 @@ async def ai_generate_questions(req: AIGenerateRequest, db: Session = Depends(ge
     grounded in question bank context, powered by Groq LLM.
     """
     from services.rag_service import generate_questions_with_rag
-    return await generate_questions_with_rag(
+    res = await generate_questions_with_rag(
         topic=req.topic,
         difficulty=req.difficulty,
         count=req.count,
@@ -1406,6 +1406,9 @@ async def ai_generate_questions(req: AIGenerateRequest, db: Session = Depends(ge
         api_key=req.api_key,
         db_session=db
     )
+    if res.get("off_topic"):
+        raise HTTPException(status_code=400, detail=res.get("message", "Request is not related to coding assessments."))
+    return res
 
 
 # ── PROCTORING WEBSOCKET & AGENT ENDPOINTS ──────────────────────────────────

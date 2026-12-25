@@ -104,7 +104,14 @@ async def generate_questions_with_rag(
         "You are an expert competitive programming problem setter and algorithms professor. "
         "You use Retrieval-Augmented Generation (RAG) grounded in verified reference problems "
         "from the question bank to design new, mathematically sound, distinct algorithmic questions.\n\n"
-        "Output ONLY a valid JSON array of question objects without markdown blocks or preamble.\n"
+        "IMPORTANT RELEVANCE RULE:\n"
+        "If the user's custom instructions or request are NOT related to computer science, programming, "
+        "coding, algorithms, data structures, databases/SQL, or software engineering problems "
+        "(for example: cooking, weather, general trivia, politics, poems, personal advice, etc.), "
+        "DO NOT generate any coding questions and DO NOT answer the unrelated question. "
+        "Instead, output ONLY this exact JSON object:\n"
+        "{\"off_topic\": true, \"message\": \"This request is not related to coding or programming assessments. Please ask for a programming, algorithm, or data structure topic.\"}\n\n"
+        "Otherwise, output ONLY a valid JSON array of question objects without markdown blocks or preamble.\n"
         "Each question object MUST contain these exact keys:\n"
         "- 'title': concise problem title\n"
         "- 'topic': algorithmic topic (e.g. Arrays, Dynamic Programming, Graphs, etc.)\n"
@@ -163,6 +170,17 @@ async def generate_questions_with_rag(
                                 parsed = json.loads(match.group(0))
                             else:
                                 continue
+
+                        if isinstance(parsed, dict) and parsed.get("off_topic"):
+                            return {
+                                "success": False,
+                                "off_topic": True,
+                                "message": parsed.get(
+                                    "message",
+                                    "This request is not related to coding or programming assessments. Please ask for a programming, algorithm, or data structure topic."
+                                ),
+                                "questions": [],
+                            }
 
                         items = parsed if isinstance(parsed, list) else (parsed.get("questions") or parsed.get("data") or [])
                         if items:

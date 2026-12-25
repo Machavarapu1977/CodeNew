@@ -38,8 +38,14 @@ export async function callGroqAPI({ topic = 'Arrays', difficulty = 'Medium', cou
           starter_code: q.starter_code || `def solve(data):\n    # Write solution here\n    pass\n`
         }));
       }
+    } else if (backendRes.status === 400) {
+      const errData = await backendRes.json().catch(() => ({}));
+      throw new Error(errData.detail || 'This request is not related to coding or programming assessments.');
     }
   } catch (err) {
+    if (err.message && err.message.includes('not related to coding')) {
+      throw err;
+    }
     console.warn('Backend AI generate endpoint unreachable, using client synthesizer fallback:', err);
   }
 
