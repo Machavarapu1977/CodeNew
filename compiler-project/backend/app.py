@@ -1116,41 +1116,74 @@ def auto_generate_test(
     import random
 
     num = max(1, min(req.num_questions, 20))
+    selected = []
+    selected_ids = set()
 
-    # Build the base query, optionally filtered by topic
-    base_query = db.query(Question)
-    if req.topic and req.topic not in ("All", ""):
-        base_query = base_query.filter(Question.topic == req.topic)
-
-    if req.difficulty and req.difficulty not in ("All", ""):
-        # Single-difficulty mode: just pick randomly from that difficulty
-        pool = base_query.filter(Question.difficulty == req.difficulty).all()
-        random.shuffle(pool)
-        selected = pool[:num]
-    else:
-        # Balanced strategy: divide slots across Easy / Medium / Hard
-        easy_pool   = base_query.filter(Question.difficulty == "Easy").all()
-        medium_pool = base_query.filter(Question.difficulty == "Medium").all()
-        hard_pool   = base_query.filter(Question.difficulty == "Hard").all()
-        other_pool  = base_query.filter(
-            ~Question.difficulty.in_(["Easy", "Medium", "Hard"])
-        ).all()
-
-        # Slot allocation: ~25% Easy, ~50% Medium, ~25% Hard
-        easy_slots   = max(1, round(num * 0.25))
-        hard_slots   = max(1, round(num * 0.25))
-        medium_slots = num - easy_slots - hard_slots
-
-        def pick(pool, n):
-            shuffled = list(pool)
-            random.shuffle(shuffled)
-            return shuffled[:n]
-
-        selected = (
-            pick(easy_pool,   easy_slots)
-            + pick(medium_pool, medium_slots)
-            + pick(hard_pool,   hard_slots)
+    # 1. Student Pinecone RAG retrieval: fetch semantically matching questions from Pinecone
+    try:
+        topic_filter = req.topic if req.topic and req.topic not in ("All", "") else None
+        diff_filter = req.difficulty if req.difficulty and req.difficulty not in ("All", "") else None
+        rag_query = f"{req.title or ''} {topic_filter or 'algorithms data structures'} {diff_filter or ''}".strip()
+        rag_matches = search_questions_in_pinecone(
+            query_text=rag_query,
+            top_k=num,
+            topic=topic_filter,
+            difficulty=diff_filter,
         )
+        matched_ids = [int(m["id"]) for m in rag_matches if m.get("id") is not None]
+        if matched_ids:
+            db_matched = db.query(Question).filter(Question.id.in_(matched_ids)).all()
+            by_id = {q.id: q for q in db_matched}
+            for qid in matched_ids:
+                if qid in by_id and qid not in selected_ids:
+                    selected.append(by_id[qid])
+                    selected_ids.add(qid)
+                    if len(selected) >= num:
+                        break
+    except Exception as rag_err:
+        logger.warning(f"Pinecone RAG retrieval skipped in auto_generate_test: {rag_err}")
+
+    # 2. Fill any remaining slots from PostgreSQL if Pinecone returned fewer than `num`
+    if len(selected) < num:
+        remaining = num - len(selected)
+        base_query = db.query(Question)
+        if selected_ids:
+            base_query = base_query.filter(~Question.id.in_(selected_ids))
+        if req.topic and req.topic not in ("All", ""):
+            base_query = base_query.filter(Question.topic == req.topic)
+
+        if req.difficulty and req.difficulty not in ("All", ""):
+            pool = base_query.filter(Question.difficulty == req.difficulty).all()
+            random.shuffle(pool)
+            selected.extend(pool[:remaining])
+        else:
+            easy_pool   = base_query.filter(Question.difficulty == "Easy").all()
+            medium_pool = base_query.filter(Question.difficulty == "Medium").all()
+            hard_pool   = base_query.filter(Question.difficulty == "Hard").all()
+            other_pool  = base_query.filter(
+                ~Question.difficulty.in_(["Easy", "Medium", "Hard"])
+            ).all()
+
+            easy_slots   = max(1, round(remaining * 0.25))
+            hard_slots   = max(1, round(remaining * 0.25))
+            medium_slots = remaining - easy_slots - hard_slots
+
+            def pick(pool, n):
+                shuffled = list(pool)
+                random.shuffle(shuffled)
+                return shuffled[:n]
+
+            extra = (
+                pick(easy_pool, easy_slots)
+                + pick(medium_pool, medium_slots)
+                + pick(hard_pool, hard_slots)
+            )
+            if len(extra) < remaining:
+                used = {q.id for q in extra}
+                leftover = [q for q in (easy_pool + medium_pool + hard_pool + other_pool) if q.id not in used]
+                random.shuffle(leftover)
+                extra.extend(leftover[: remaining - len(extra)])
+            selected.extend(extra[:remaining])
 
         # If some buckets were empty, top-up from other pools
         shortfall = num - len(selected)
