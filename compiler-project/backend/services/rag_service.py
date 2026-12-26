@@ -61,44 +61,9 @@ async def generate_questions_with_rag(
     clean_difficulty = difficulty.strip() or "Medium"
     count = max(1, min(count, 10))
 
-    # 1. RETRIEVAL STEP from Pinecone
-    retrieval_query = f"{clean_topic} {clean_difficulty} {custom_prompt or ''}".strip()
-    retrieved_matches = search_questions_in_pinecone(
-        query_text=retrieval_query,
-        top_k=min(5, max(2, count)),
-        topic=clean_topic if clean_topic != "All" else None,
-        difficulty=clean_difficulty if clean_difficulty != "All" else None
-    )
-
-    # If Pinecone didn't return any matches (e.g. empty or offline), fallback to DB
-    if not retrieved_matches and db_session is not None:
-        try:
-            from models import Question
-            q_query = db_session.query(Question)
-            if clean_topic != "All":
-                q_query = q_query.filter(Question.topic == clean_topic)
-            if clean_difficulty != "All":
-                q_query = q_query.filter(Question.difficulty == clean_difficulty)
-            db_qs = q_query.limit(3).all()
-            retrieved_matches = [
-                {
-                    "id": q.id,
-                    "title": q.title,
-                    "topic": q.topic or "General",
-                    "difficulty": q.difficulty or "Medium",
-                    "description": q.description or "",
-                    "constraints": q.constraints or "",
-                    "sample_input": q.sample_input or "",
-                    "sample_output": q.sample_output or "",
-                    "score": 1.0
-                }
-                for q in db_qs
-            ]
-        except Exception as e:
-            logger.warning(f"DB fallback retrieval error: {e}")
-
-    # 2. AUGMENTATION STEP
-    context_text = format_retrieved_context(retrieved_matches)
+    # Instructor Question Agent: direct Groq generation (no Pinecone RAG)
+    retrieved_matches = []
+    context_text = "Generate original algorithmic problems directly from the requested topic and difficulty."
     
     rag_system_prompt = (
         "You are an expert competitive programming problem setter and algorithms professor. "
